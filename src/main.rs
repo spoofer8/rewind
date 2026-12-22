@@ -1,0 +1,28 @@
+#![windows_subsystem = "windows"]
+
+/// Asks RivaTuner not to draw its statistics over our windows (see build.rs).
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+#[allow(non_upper_case_globals)]
+pub static RTSSHooksCompatibility: u32 = 0;
+
+#[cfg(windows)]
+fn main() -> anyhow::Result<()> {
+    use rewind::background;
+    let done = match std::env::args().nth(1).as_deref() {
+        Some("save") => { background::send(background::SAVE); Ok(()) },
+        Some("record") => { background::send(background::RECORD); Ok(()) },
+        Some("quit") => { background::send(background::QUIT); Ok(()) },
+        Some("review") => rewind::review::run(),
+        _ => background::run(),
+    };
+    if let Err(e) = &done {
+        background::log(&format!("{e:#}"));
+    }
+    done
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("Rewind runs on Windows");
+}

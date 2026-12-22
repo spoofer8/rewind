@@ -1,0 +1,7 @@
+/target
+/.claude-flow/
+.DS_Store
+/config.ini
+/fireshare.token
+
+/.swarm/

@@ -1,0 +1,270 @@
+//! The clips page: the list, the player with its controls, and fullscreen.
+
+use super::timeline::{GAP, RULER};
+use super::{App, Output, size_text, time_text};
+use crate::media::{self, THUMB};
+use crate::theme::{self, ACCENT, INK, INK2, INK3, button, text};
+use eframe::egui::epaint::RectShape;
+use eframe::egui::{self, Align, Align2, Color32, Layout, Rect, Role, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2};
+use eframe::glow::{self, HasContext};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use std::time::Duration;
+
+const ROW: f32 = 20.0;
+const ALL: Rect = Rect { min: pos2(0.0, 0.0), max: pos2(1.0, 1.0) };
+
+impl App {
+    pub(super) fn list(&mut self, ui: &mut Ui) {
+        let area = ui.available_rect_before_wrap();
+        theme::pane(ui, area, "clips", "");
+        let mut ui = ui.new_child(UiBuilder::new().max_rect(area.shrink2(vec2(1.0, 10.0))));
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let mut picked = None;
+        egui::ScrollArea::vertical().auto_shrink(false).show_rows(&mut ui, ROW, self.clips.len(), |ui, rows| {
+            for c in &self.clips[rows] {
+                let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+                let selected = self.open.as_ref().is_some_and(|o| o.path == c.path);
+                r.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, &c.name));
+                theme::highlight(ui, &r, selected);
+                let at = |x: f32| pos2(rect.left() + x, rect.center().y);
+                if selected {
+                    theme::line(ui, at(6.0), ">", ACCENT, 10.0);
+                }
+                let size = ui.painter().text(rect.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, size_text(c.size), text(12.0), INK3);
+                let room = size.left() - rect.left() - 26.0;
+                let ink = if selected { ACCENT } else { INK };
+                if c.kind.is_empty() {
+                    theme::line(ui, at(18.0), &c.title, ink, room);
+                } else {
+                    let end = theme::line(ui, at(18.0), &c.title, ink, room) - rect.left() + 10.0;
+                    theme::line(ui, at(end), &c.kind.to_lowercase(), INK2, room + 18.0 - end);
+                }
+                theme::focus_ring(ui, &r);
+                if r.clicked() {
+                    picked = Some(c.path.clone());
+                }
+                // Beside the list, so it does not cover the next names.
+                let mut preview = egui::Tooltip::for_enabled(&r);
+                preview.popup = preview.popup.align(egui::RectAlign::RIGHT_START);
+                preview.show(|ui| match self.thumbs.get(&c.path) {
+                    Some(id) => drop(ui.image((id, vec2(THUMB[0] as f32, THUMB[1] as f32)))),
+                    None => drop(ui.label("no preview yet")),
+                });
+            }
+        });
+        if let Some(path) = picked {
+            self.load(path);
+        }
+    }
+
+    pub(super) fn viewer(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        let area = ui.available_rect_before_wrap();
+        let Some(o) = &self.open else {
+            theme::pane(ui, area, "no clips yet", "");
+            let note = format!("press {} to save the last {} seconds", self.config.save_key, self.config.seconds);
+            ui.painter().text(area.center(), Align2::CENTER_CENTER, note, text(12.0), INK2);
+            return;
+        };
+        theme::pane(ui, area, &o.title, &o.facts);
+        let inner = Rect::from_min_max(area.min + vec2(10.0, 12.0), area.max - vec2(10.0, 6.0));
+
+        let lanes = o.tracks.iter().filter(|t| !t.hidden).count().max(1) as f32;
+        let lane = (inner.height() * 0.25 / lanes).clamp(20.0, 34.0);
+        let lanes_top = inner.bottom() - RULER - lanes * (lane + GAP);
+        let controls = Rect::from_min_max(pos2(inner.left(), lanes_top - 28.0), pos2(inner.right(), lanes_top - 6.0));
+        self.video(ui, frame, inner.with_max_y(controls.top() - 6.0));
+        self.controls(&mut ui.new_child(UiBuilder::new().max_rect(controls).layout(Layout::left_to_right(Align::Center))));
+        self.timeline(ui, inner.with_min_y(lanes_top), lane);
+    }
+
+    fn video(&mut self, ui: &mut Ui, frame: &mut eframe::Frame, space: Rect) {
+        let (Some(p), Some(o)) = (&self.player, &self.open) else { return };
+        // The picture's own shape, so there are no black bars.
+        let width = space.width().min(space.height() * o.aspect);
+        let rect = Rect::from_center_size(space.center(), vec2(width, width / o.aspect));
+        let scale = ui.ctx().pixels_per_point();
+        let (w, h) = ((rect.width() * scale) as i32, (rect.height() * scale) as i32);
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        unsafe {
+            let gl = &self.gl;
+            let resized = self.drawn != (w, h);
+            if resized {
+                self.drawn = (w, h);
+                gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
+                gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, w, h, 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(None));
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+                gl.bind_texture(glow::TEXTURE_2D, None);
+            }
+            // The window repaints more often than the picture changes, for example under a moving pointer.
+            if p.has_frame() || resized {
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.framebuffer));
+                gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(self.texture), 0);
+                p.draw(self.framebuffer.0.get(), w, h);
+                gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            }
+        }
+        let id = *self.texture_id.get_or_insert_with(|| frame.register_native_glow_texture(self.texture));
+        ui.painter().add(RectShape::filled(rect, 0.0, Color32::WHITE).with_texture(id, ALL));
+        let r = ui.interact(rect, ui.scope_id().with("video"), Sense::click());
+        r.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Play or pause"));
+        if r.clicked() {
+            self.toggle_play();
+        }
+        if r.double_clicked() {
+            self.set_full(ui.ctx(), !self.full);
+        }
+    }
+
+    /// The picture on the whole screen. The strip below it goes away when the pointer rests.
+    pub(super) fn full_view(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        const REST: f32 = 2.0;
+        let screen = ui.max_rect();
+        ui.painter().rect_filled(screen, 0.0, Color32::BLACK);
+        self.video(ui, frame, screen);
+        let still = ui.input(|i| i.pointer.time_since_last_movement());
+        if still >= REST && self.drag.is_none() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+            return;
+        }
+        ui.ctx().request_repaint_after(Duration::from_secs_f32((REST - still).max(0.0) + 0.05));
+
+        let strip = screen.with_min_y(screen.bottom() - 58.0);
+        ui.painter().rect_filled(strip, 0.0, Color32::from_black_alpha(190));
+        let row = strip.shrink2(vec2(14.0, 6.0));
+        let mut left = ui.new_child(UiBuilder::new().max_rect(row.with_max_x(row.left() + 130.0)).layout(Layout::left_to_right(Align::Center)));
+        self.play_button(&mut left);
+        left.label(egui::RichText::new(time_text(self.position())).font(text(14.0)).color(INK));
+        let mut right = ui.new_child(UiBuilder::new().max_rect(row.with_min_x(row.right() - 60.0)).layout(Layout::right_to_left(Align::Center)));
+        if button(&mut right, "", "exit", "Leave fullscreen", false).clicked() {
+            self.set_full(ui.ctx(), false);
+        }
+        self.slim_timeline(ui, Rect::from_min_max(row.min + vec2(142.0, 0.0), row.max - vec2(72.0, 2.0)));
+    }
+
+    fn play_button(&mut self, ui: &mut Ui) {
+        let (label, name) = if self.paused() { ("play", "Play") } else { ("stop", "Pause") }; // same width, so nothing moves
+        if button(ui, "", label, name, false).on_hover_text("space").clicked() {
+            self.toggle_play();
+        }
+    }
+
+    fn controls(&mut self, ui: &mut Ui) {
+        let Some((selected, frame)) = self.open.as_ref().filter(|o| o.ready).map(|o| (o.end - o.start, o.frame)) else { return };
+        if button(ui, "", "<", "Previous frame", false).on_hover_text("previous frame (,)").clicked() {
+            self.jump(-frame);
+        }
+        self.play_button(ui);
+        if button(ui, "", ">", "Next frame", false).on_hover_text("next frame (.)").clicked() {
+            self.jump(frame);
+        }
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new(time_text(self.position())).font(text(16.0)).color(INK));
+        ui.add_space(4.0);
+        if button(ui, "i", "start", "Start here", false).on_hover_text("cut everything before this moment").clicked() {
+            self.start_here();
+        }
+        if button(ui, "o", "end", "End here", false).on_hover_text("cut everything after this moment").clicked() {
+            self.end_here();
+        }
+        if self.has_selection() && button(ui, "", "reset", "Clear the selection", false).clicked() {
+            self.set_trim(0.0, f64::MAX);
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if button(ui, "f", "full", "Fullscreen", false).on_hover_text("or double-click the picture").clicked() {
+                self.set_full(ui.ctx(), true);
+            }
+            self.export_controls(ui, selected);
+        });
+    }
+
+    fn export_controls(&mut self, ui: &mut Ui, length: f64) {
+        let running = self.job.as_ref().map(|(job, ..)| {
+            let mut job = job.lock().unwrap();
+            (job.stage, job.progress, job.done.take())
+        });
+        match running {
+            Some((stage, progress, None)) => {
+                if button(ui, "", "cancel", "Cancel", false).clicked() {
+                    self.job.as_ref().unwrap().1.store(true, Relaxed);
+                }
+                let rect = ui.label(format!("{} {:>3.0}%", stage.to_lowercase(), progress * 100.0)).rect;
+                ui.painter().hline(rect.x_range(), rect.bottom() + 2.0, Stroke::new(1.0, INK3));
+                ui.painter().hline(rect.left()..=rect.left() + rect.width() * progress, rect.bottom() + 2.0, Stroke::new(1.0, ACCENT));
+                return;
+            }
+            Some((_, _, Some(done))) => {
+                self.job = None;
+                self.message = match done {
+                    Ok(Output::File(path)) => format!("Saved {}", path.file_name().unwrap_or_default().to_string_lossy()),
+                    Ok(Output::Link(link)) => {
+                        ui.ctx().copy_text(link.clone());
+                        format!("Link copied: {link}")
+                    }
+                    Err(e) => format!("Not finished. {e}"),
+                };
+                self.scan();
+            }
+            None => {}
+        }
+        let length = time_text(length);
+        if button(ui, "", &format!("export {length}"), &format!("Export {length}"), true).on_hover_text("save the selection next to the original").clicked() {
+            self.export(ui.ctx(), false);
+        }
+        if !self.config.fireshare.trim().is_empty()
+            && button(ui, "", "share", "Share", false).on_hover_text("upload to Fireshare and copy the link").clicked()
+        {
+            self.export(ui.ctx(), true);
+        }
+    }
+
+}
+
+/// `None` is asked for but not ready, or has no picture.
+type Made = HashMap<PathBuf, Option<egui::TextureHandle>>;
+
+/// Thumbnails, made one at a time as rows come into view.
+pub(super) struct Thumbs {
+    made: Arc<Mutex<Made>>,
+    asked: mpsc::Sender<PathBuf>,
+}
+
+impl Thumbs {
+    pub(super) fn new(ctx: &egui::Context) -> Self {
+        let made = Arc::new(Mutex::new(Made::new()));
+        let (asked, wanted) = mpsc::channel::<PathBuf>();
+        let (shared, ctx) = (made.clone(), ctx.clone());
+        thread::spawn(move || {
+            let mut queue = Vec::new();
+            while let Some(path) = queue.pop().or_else(|| wanted.recv().ok()) {
+                queue.push(path);
+                let new: Vec<_> = wanted.try_iter().collect();
+                queue.extend(new.into_iter().rev());
+                let path = queue.pop().unwrap(); // what came into view last goes first, from the top
+                if let Ok(pixels) = media::thumbnail(&super::beside("ffmpeg.exe"), &path) {
+                    let image = egui::ColorImage::from_rgba_unmultiplied(THUMB, &pixels);
+                    let texture = ctx.load_texture("thumbnail", image, Default::default());
+                    shared.lock().unwrap().insert(path, Some(texture));
+                    ctx.request_repaint();
+                }
+            }
+        });
+        Self { made, asked }
+    }
+
+    fn get(&self, path: &Path) -> Option<egui::TextureId> {
+        let mut made = self.made.lock().unwrap();
+        if let Some(found) = made.get(path) {
+            return found.as_ref().map(|t| t.id());
+        }
+        made.insert(path.to_owned(), None);
+        let _ = self.asked.send(path.to_owned());
+        None
+    }
+}
