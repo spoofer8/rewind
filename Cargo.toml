@@ -1,6 +1,6 @@
 [package]
 name = "rewind"
-version = "0.1.7"
+version = "0.1.8"
 edition = "2024"
 
 [dependencies]
@@ -13,7 +13,7 @@ xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
 sha2 = "0.10.9"
 tempfile = "3"
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "accesskit"] }
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "accesskit", "clipboard"] }
 raw-window-handle = "0.6.2"
 libloading = "0.9.1"
 windows = { version = "0.101.0", features = [
