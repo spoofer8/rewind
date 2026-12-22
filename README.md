@@ -24,11 +24,11 @@ A Windows replay buffer, screen recorder, and clip editor written in Rust.
 
 ## Quick start
 
-1. Download the **Windows x64 ZIP** from [Releases](https://github.com/spoofer8/rewind/releases/latest) and extract it to a folder you plan to keep. Rewind is portable and unsigned.
-2. Run `rewind.exe`. It opens the viewer and starts buffering in the tray. Press <kbd>Alt</kbd> + <kbd>F10</kbd> to save a replay.
-3. Keep the bundled `libmpv-2.dll` and `ffmpeg.exe` beside `rewind.exe`. No separate downloads are needed for playback or export.
+1. Download and run [Rewind-Setup-x64.exe](https://github.com/spoofer8/rewind/releases/latest/download/Rewind-Setup-x64.exe). The unsigned installer includes libmpv and FFmpeg and installs for your Windows account.
+2. Launch **Rewind** from Start. Press <kbd>Alt</kbd> + <kbd>F10</kbd> to save a replay. Pin the Start shortcut if you want it on your taskbar.
+3. Check for new releases under **Settings → Updates**. To remove the app, use **Windows Settings → Apps → Installed apps**. Clips and preferences are kept.
 
-Check for new releases under **Settings → Updates**. Save any replay you want to keep before installing an update and restarting Rewind.
+**Moving from a ZIP?** Save your replay, quit the tray app and close the viewer before running setup. Launch the installed copy once to refresh Windows startup. Replace any old taskbar pin pointing to the extracted copy. The ZIP remains available for in-app updates, which replace only the executable.
 
 > [!NOTE]
 > Rewind targets **Windows 11 x64** and needs a GPU driver that exposes hardware H.264 encoding through Media Foundation. The release was tested on NVIDIA; AMD has not been hardware-verified.
@@ -57,6 +57,8 @@ Rewind captures the entire selected screen, including visible windows and notifi
 
 ## Build from source
 
+[Windows CI](https://github.com/spoofer8/rewind/actions/workflows/windows.yml) tests pull requests and builds the installer. Pushing a matching `vX.Y.Z` tag publishes the tested installer, updater ZIP and SHA-256 checksums. Packaging uses the checksum-pinned runtime and notices from v0.1.4.
+
 Install stable Rust with the MSVC toolchain and Visual Studio Build Tools with **Desktop development with C++**. From the repository root:
 
 ```powershell
@@ -82,4 +84,4 @@ Windows Graphics Capture feeds frames through D3D11 to a Media Foundation hardwa
 
 </details>
 
-The source is public; no open-source license has been selected for Rewind. The separately downloaded tools have their own licenses.
+The source is public; no open-source license has been selected for Rewind. The bundled media tools have their own licenses.

@@ -2240,11 +2240,12 @@ dependencies = [
 
 [[package]]
 name = "rewind"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "eframe",
  "libloading 0.9.1",
+ "raw-window-handle",
  "serde_json",
  "sha2",
  "tempfile",

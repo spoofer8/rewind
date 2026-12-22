@@ -7,30 +7,33 @@ use eframe::egui::viewport::ResizeDirection as Edge;
 use eframe::egui::{self, Color32, CursorIcon, PointerButton, Rect, Role, Sense, Stroke, StrokeKind, Ui, ViewportCommand as Do, WidgetInfo, pos2, vec2};
 use windows::Win32::Graphics::Dwm::{DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute};
 use windows::Win32::UI::Controls::MARGINS;
-use windows::Win32::Foundation::{LPARAM, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::{CreateIcon, FindWindowW, ICON_BIG, SendMessageW, WM_SETICON};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED, LoadImageW, SM_CXICON, SM_CXSMICON, SendMessageW, WM_SETICON};
 
 /// Width of the minimise, maximise and close buttons.
 const BUTTON: f32 = 40.0;
 
-/// Asks Windows 11 to blur what is behind the window. Windows 10 shows it unblurred.
-pub(super) fn decorate() {
+pub(super) fn decorate(window: HWND) -> windows::core::Result<()> {
+    unsafe {
+        let module = GetModuleHandleW(None)?;
+        for (kind, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+            let size = GetSystemMetrics(metric);
+            // Resource 1 is the same multi-size icon as Explorer and the Start shortcut.
+            let icon = LoadImageW(Some(module.into()), windows::core::PCWSTR(1usize as *const u16), IMAGE_ICON, size, size, LR_SHARED)?;
+            SendMessageW(window, WM_SETICON, Some(WPARAM(kind as usize)), Some(LPARAM(icon.0 as isize)));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn backdrop(window: HWND) -> windows::core::Result<()> {
     let (dark, blur) = (1u32, DWMSBT_TRANSIENTWINDOW);
     unsafe {
-        if let Ok(window) = FindWindowW(None, TITLE) {
-            // winit sets only the small icon; Explorer needs the big icon even before the viewer has focus.
-            let pixels = crate::background::mark([ACCENT.b(), ACCENT.g(), ACCENT.r()]);
-            let mask = [0u8; 32 * 32 / 8];
-            if let Ok(icon) = CreateIcon(None, 32, 32, 1, 32, mask.as_ptr(), pixels.as_ptr()) {
-                // Keep the handle alive for the lifetime of this single-window process.
-                SendMessageW(window, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(icon.0 as isize)));
-            }
-            let _ = DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const dark).cast(), 4);
-            // Without this nothing inside the window is blurred. The usual -1 would also draw Windows' own buttons behind ours.
-            let everything = MARGINS { cyBottomHeight: 20_000, ..Default::default() };
-            let _ = DwmExtendFrameIntoClientArea(window, &everything);
-            let _ = DwmSetWindowAttribute(window, DWMWA_SYSTEMBACKDROP_TYPE, (&raw const blur).cast(), 4);
-        }
+        DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const dark).cast(), 4)?;
+        // Extend from below so DWM does not draw its own caption buttons.
+        DwmExtendFrameIntoClientArea(window, &MARGINS { cyBottomHeight: 20_000, ..Default::default() })?;
+        DwmSetWindowAttribute(window, DWMWA_SYSTEMBACKDROP_TYPE, (&raw const blur).cast(), 4)
     }
 }
 

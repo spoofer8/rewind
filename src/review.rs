@@ -5,7 +5,7 @@ use crate::config::Config;
 use crate::export::{self, Edit};
 use crate::player::Player;
 use crate::share;
-use crate::theme::{self, ACCENT};
+use crate::theme;
 use crate::{audio, media};
 use anyhow::{Context, Result, anyhow};
 use eframe::egui::{self, Align, Key, Layout, Ui, ViewportCommand};
@@ -34,11 +34,7 @@ const TITLE: PCWSTR = w!("Rewind clips");
 pub fn run() -> Result<()> {
     if present(false) { return Ok(()); }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1080.0, 660.0]).with_min_inner_size([930.0, 460.0]).with_transparent(true).with_decorations(false).with_taskbar(true).with_icon(egui::IconData {
-            rgba: background::mark([ACCENT.r(), ACCENT.g(), ACCENT.b()]),
-            width: 32,
-            height: 32,
-        }),
+        viewport: egui::ViewportBuilder::default().with_inner_size([1080.0, 660.0]).with_min_inner_size([930.0, 460.0]).with_transparent(true).with_decorations(false).with_taskbar(true),
         // The driver's own waiting halves the frame rate on some setups, so `ui` waits for Windows instead.
         glow_options: eframe::egui_glow::GlowConfiguration { vsync: false, ..Default::default() },
         ..Default::default()
@@ -109,6 +105,8 @@ struct App {
     has_token: bool,
     in_settings: bool,
     full: bool,
+    hwnd: windows::Win32::Foundation::HWND,
+    backdrop_pending: bool,
     key_recorder: Option<KeyRecorder>,
     /// A folder being picked in Explorer's dialog.
     folder: Option<mpsc::Receiver<PathBuf>>,
@@ -138,7 +136,10 @@ struct App {
 impl App {
     fn new(cc: &eframe::CreationContext) -> Result<Self> {
         theme::apply(&cc.egui_ctx);
-        window::decorate();
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let RawWindowHandle::Win32(handle) = cc.window_handle()?.as_raw() else { return Err(anyhow!("Missing Windows handle")) };
+        let hwnd = windows::Win32::Foundation::HWND(handle.hwnd.get() as *mut _);
+        if let Err(e) = window::decorate(hwnd) { background::log(&format!("Window icon: {e}")); }
         let gl = cc.gl.clone().context("OpenGL is not available")?;
         let player = window::player(cc).map_err(|err| background::log(&format!("Playback unavailable: {err:#}"))).ok();
         let (texture, framebuffer) = unsafe {
@@ -151,6 +152,7 @@ impl App {
             has_token: share::token::load().is_ok(),
             in_settings: false,
             full: false,
+            hwnd, backdrop_pending: true,
             key_recorder: None,
             folder: None,
             thumbs: Thumbs::new(&cc.egui_ctx),
@@ -308,6 +310,7 @@ impl App {
 
     fn set_full(&mut self, ctx: &egui::Context, on: bool) {
         self.full = on;
+        self.backdrop_pending = !on;
         ctx.send_viewport_cmd(ViewportCommand::Fullscreen(on));
         // Also updates the window's shadow, which would leave a gap of one pixel at the top of the screen.
         ctx.send_viewport_cmd(ViewportCommand::Decorations(false));
@@ -430,6 +433,9 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if std::mem::take(&mut self.backdrop_pending) && let Err(e) = window::backdrop(self.hwnd) {
+            background::log(&format!("Window blur: {e}"));
+        }
         let _ = unsafe { DwmFlush() }; // at most one frame for each one Windows shows
         if let Some(p) = &self.player {
             p.update();
