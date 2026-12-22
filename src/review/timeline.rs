@@ -49,7 +49,7 @@ impl App {
         let lane_at = |i: usize| Rect::from_min_size(area.min + vec2(0.0, i as f32 * (lane + GAP)), vec2(area.width(), lane));
         let plot_left = area.left() + SIDE;
         let waves = o.waves.lock().unwrap();
-        let (mut changed, mut shown) = (false, 0);
+        let (mut changed, mut mute_changed, mut shown) = (false, false, 0);
         for (index, t) in o.tracks.iter_mut().enumerate().filter(|(_, t)| !t.hidden) {
             let rect = lane_at(shown);
             let color = theme::track_color(&t.name, shown);
@@ -58,7 +58,10 @@ impl App {
             let mut ui = ui.new_child(UiBuilder::new().id_salt(index).max_rect(side).layout(Layout::left_to_right(Align::Center)));
             let ui = &mut ui;
             let r = theme::check(ui, &mut t.on, &t.name.to_lowercase(), &t.name, color, 102.0);
-            changed |= r.changed();
+            if r.changed() {
+                self.track_states.insert(t.name.clone(), t.on);
+                mute_changed = true;
+            }
             theme::slim_sliders(ui, 66.0, if t.on { color } else { INK3 });
             let slider = ui.add_enabled(t.on, egui::Slider::new(&mut t.gain, 0.0..=2.0).show_value(false)).labelled_by(r.id);
             // Changing the mix interrupts playback for a moment, so wait for the end of a drag.
@@ -73,7 +76,10 @@ impl App {
             theme::line(ui, lane_at(0).left_center(), "no sound in this clip", INK2, SIDE);
             shown = 1;
         }
-        if changed {
+        if mute_changed && let Err(error) = self.save_track_states() {
+            self.message = format!("Could not save track mute settings: {error}");
+        }
+        if changed || mute_changed {
             self.mix();
         }
         self.scrub(ui, Rect::from_min_max(pos2(plot_left, area.top()), lane_at(shown - 1).max));

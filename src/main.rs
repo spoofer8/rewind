@@ -14,7 +14,8 @@ fn main() -> anyhow::Result<()> {
         Some("record") => { background::send(background::RECORD); Ok(()) },
         Some("quit") => { background::send(background::QUIT); Ok(()) },
         Some("review") => rewind::review::run(),
-        _ => background::run(),
+        Some("--background") => background::run(false),
+        _ => background::run(true),
     };
     if let Err(e) = &done {
         background::log(&format!("{e:#}"));

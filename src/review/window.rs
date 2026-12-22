@@ -140,3 +140,43 @@ fn window_button(ui: &Ui, rect: Rect, name: &str) -> bool {
     theme::focus_ring(ui, &r);
     r.clicked()
 }
+
+/// Minimize rather than hide so the taskbar stays available to restore the viewer.
+pub(crate) fn present(toggle: bool) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    unsafe {
+        let Ok(window) = FindWindowW(None, TITLE) else { return false };
+        if toggle && IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool() {
+            let _ = ShowWindowAsync(window, SW_MINIMIZE);
+        } else {
+            let _ = ShowWindowAsync(window, if IsIconic(window).as_bool() { SW_RESTORE } else { SW_SHOW });
+            let _ = SetForegroundWindow(window);
+        }
+        true
+    }
+}
+
+pub(super) fn player(cc: &eframe::CreationContext<'_>) -> anyhow::Result<crate::player::Player> {
+    use anyhow::Context;
+    let loader = cc.get_proc_address.clone().context("OpenGL is not available")?;
+    // Sharing decoded frames with OpenGL instead of copying them uses considerably more VRAM on NVIDIA.
+    let options = [("vo", "libmpv"), ("hwdec", "d3d11va-copy"), ("gpu-hwdec-interop", "no"),
+        ("pause", "yes"), ("keep-open", "yes"), ("osd-level", "0"), ("config", "no"), ("ytdl", "no")];
+    let mut player = crate::player::Player::new(&super::beside("libmpv-2.dll"), &options)?;
+    let ctx = cc.egui_ctx.clone();
+    player.attach(&loader, Box::new(move || ctx.request_repaint()))?;
+    Ok(player)
+}
+
+pub(super) fn load_track_states() -> std::collections::BTreeMap<String, bool> {
+    std::fs::read(crate::config::dir().join("track-states.json")).ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
+impl App {
+    pub(super) fn save_track_states(&self) -> anyhow::Result<()> {
+        let dir = crate::config::dir();
+        std::fs::create_dir_all(&dir)?;
+        Ok(crate::config::replace(&dir.join("track-states.json"), &serde_json::to_vec(&self.track_states)?)?)
+    }
+}

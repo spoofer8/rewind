@@ -16,13 +16,13 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, SystemTime};
 use std::{env, fs, thread};
 use windows::Win32::Graphics::Dwm::DwmFlush;
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SW_RESTORE, SetForegroundWindow, ShowWindow};
 use windows::core::{PCWSTR, w};
 
 mod clips;
 mod settings;
 mod timeline;
 mod window;
+pub(crate) use window::present;
 
 use clips::Thumbs;
 use settings::KeyRecorder;
@@ -32,15 +32,9 @@ use timeline::Drag;
 const TITLE: PCWSTR = w!("Rewind clips");
 
 pub fn run() -> Result<()> {
-    unsafe {
-        if let Ok(open) = FindWindowW(None, TITLE) {
-            let _ = ShowWindow(open, SW_RESTORE);
-            let _ = SetForegroundWindow(open);
-            return Ok(());
-        }
-    }
+    if present(false) { return Ok(()); }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1080.0, 660.0]).with_min_inner_size([930.0, 460.0]).with_transparent(true).with_decorations(false).with_icon(egui::IconData {
+        viewport: egui::ViewportBuilder::default().with_inner_size([1080.0, 660.0]).with_min_inner_size([930.0, 460.0]).with_transparent(true).with_decorations(false).with_taskbar(true).with_icon(egui::IconData {
             rgba: background::mark([ACCENT.r(), ACCENT.g(), ACCENT.b()]),
             width: 32,
             height: 32,
@@ -124,6 +118,7 @@ struct App {
     devices: Vec<audio::Device>,
     clips: Vec<Clip>,
     player: Option<Player>,
+    track_states: std::collections::BTreeMap<String, bool>,
     gl: Arc<glow::Context>,
     texture: glow::Texture,
     framebuffer: glow::Framebuffer,
@@ -145,13 +140,7 @@ impl App {
         theme::apply(&cc.egui_ctx);
         window::blur_behind();
         let gl = cc.gl.clone().context("OpenGL is not available")?;
-        let loader = cc.get_proc_address.clone().context("OpenGL is not available")?;
-        // Decoded pictures are copied out of the decoder. Sharing them with OpenGL instead takes 600 MB more memory on NVIDIA.
-        let options =
-            [("vo", "libmpv"), ("hwdec", "d3d11va-copy"), ("gpu-hwdec-interop", "no"), ("pause", "yes"), ("keep-open", "yes"), ("osd-level", "0"), ("config", "no"), ("ytdl", "no")];
-        let mut player = Player::new(&beside("libmpv-2.dll"), &options)?;
-        let ctx = cc.egui_ctx.clone();
-        player.attach(&loader, Box::new(move || ctx.request_repaint()))?;
+        let player = window::player(cc).map_err(|err| background::log(&format!("Playback unavailable: {err:#}"))).ok();
         let (texture, framebuffer) = unsafe {
             (gl.create_texture().map_err(|e| anyhow!(e))?, gl.create_framebuffer().map_err(|e| anyhow!(e))?)
         };
@@ -169,7 +158,8 @@ impl App {
             monitors: Vec::new(),
             devices: Vec::new(),
             clips: Vec::new(),
-            player: Some(player),
+            player,
+            track_states: window::load_track_states(),
             gl,
             texture,
             framebuffer,
@@ -261,6 +251,9 @@ impl App {
         if o.tracks.len() > 1 && o.tracks[0].name == "Mix" {
             o.tracks.iter_mut().for_each(|t| t.on = !t.on);
             o.tracks[0].hidden = true;
+        }
+        for track in o.tracks.iter_mut().filter(|t| !t.hidden) {
+            if let Some(&on) = self.track_states.get(&track.name) { track.on = on; }
         }
         let (width, height) = (p.number("width").unwrap_or(16.0), p.number("height").unwrap_or(9.0));
         o.aspect = (width / height) as f32;

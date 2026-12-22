@@ -63,6 +63,14 @@ impl App {
 
     pub(super) fn viewer(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let area = ui.available_rect_before_wrap();
+        if self.player.is_none() {
+            theme::pane(ui, area, "playback unavailable", "");
+            let mut ui = ui.new_child(UiBuilder::new().max_rect(area.shrink(18.0)));
+            ui.label("Install the Windows x64 libmpv-2.dll beside rewind.exe, then reopen Rewind.");
+            ui.hyperlink_to("libmpv download instructions", "https://mpv.io/installation/");
+            ui.label("Recording and Settings still work.");
+            return;
+        }
         let Some(o) = &self.open else {
             theme::pane(ui, area, "no clips yet", "");
             let note = format!("press {} to save the last {} seconds", self.config.save_key, self.config.seconds);

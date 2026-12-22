@@ -76,11 +76,11 @@ struct App {
 
 thread_local!(static APP: RefCell<Option<App>> = const { RefCell::new(None) });
 
-pub fn run() -> Result<()> {
+pub fn run(show: bool) -> Result<()> {
     unsafe {
         let _only = CreateMutexW(None, true, w!("RewindBackground"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            send(OPEN);
+            if show { send(OPEN); }
             return Ok(());
         }
         fs::create_dir_all(config::dir())?;
@@ -107,6 +107,7 @@ pub fn run() -> Result<()> {
         app.capture();
         app.show_icon(NIM_ADD);
         APP.with(|a| a.replace(Some(app)));
+        if show { open_review(false); }
         #[cfg(target_arch = "x86_64")]
         {
             SetTimer(Some(window), UPDATE_CHECK, 15_000, None);
@@ -207,11 +208,7 @@ impl App {
                     });
                 }
             }
-            OPEN => {
-                if let Err(e) = env::current_exe().and_then(|exe| process::Command::new(exe).arg("review").spawn()) {
-                    log(&format!("Could not open the reviewer: {e}"));
-                }
-            }
+            OPEN => open_review(false),
             RELOAD => {
                 let new = Config::load();
                 let same = new.same_capture(&self.config);
@@ -329,7 +326,7 @@ fn set_autostart(on: bool) -> Result<()> {
     let key = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
     unsafe {
         if on {
-            let command = HSTRING::from(format!("\"{}\"", env::current_exe()?.display()));
+            let command = HSTRING::from(format!("\"{}\" --background", env::current_exe()?.display()));
             let size = (command.len() as u32 + 1) * 2;
             RegSetKeyValueW(HKEY_CURRENT_USER, key, w!("Rewind"), REG_SZ.0, Some(command.as_ptr() as *const _), size).ok()?;
         } else {
@@ -340,6 +337,14 @@ fn set_autostart(on: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn open_review(toggle: bool) {
+    if !crate::review::present(toggle)
+        && let Err(e) = env::current_exe().and_then(|exe| process::Command::new(exe).arg("review").spawn())
+    {
+        log(&format!("Could not open the reviewer: {e}"));
+    }
 }
 
 fn menu(window: HWND, recording: bool, update_items: impl FnOnce(HMENU) -> Result<()>) -> Result<usize> {
@@ -372,6 +377,7 @@ extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) 
     match message {
         #[cfg(target_arch = "x86_64")]
         COMMAND | WM_HOTKEY if matches!(w.0, UPDATE_CHECK | UPDATE_QUIT) => return LRESULT(0),
+        WM_HOTKEY if w.0 == OPEN => open_review(true),
         COMMAND | WM_HOTKEY => return LRESULT(with_app(|a| a.command(w.0)).unwrap_or(0)),
         WM_TIMER if w.0 == RELEASE_KEYS => drop(with_app(|a| a.register_keys())),
         #[cfg(target_arch = "x86_64")]
