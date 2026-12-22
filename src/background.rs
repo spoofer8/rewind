@@ -37,9 +37,11 @@ pub const RELEASE_KEYS: usize = 8;
 /// Capture ended, which also ended any recording.
 const CUT: usize = 7;
 #[cfg(target_arch = "x86_64")]
-const UPDATE_CHECK: usize = 9;
+pub(crate) const UPDATE_CHECK: usize = 9;
 #[cfg(target_arch = "x86_64")]
-const UPDATE_QUIT: usize = 10;
+pub(crate) const UPDATE_QUIT: usize = 10;
+#[cfg(target_arch = "x86_64")]
+pub(crate) const UPDATE_STATUS: usize = 11;
 pub const IS_CAPTURING: isize = 1;
 pub const IS_RECORDING: isize = 2;
 /// Another program already uses one of the hotkeys.
@@ -227,16 +229,25 @@ impl App {
                 unsafe { SetTimer(Some(self.window), RELEASE_KEYS, 3000, None) };
             }
             #[cfg(target_arch = "x86_64")]
-            UPDATE_CHECK => self.update.start(),
+            UPDATE_CHECK => { self.update.start(); return self.update.state(); }
+            #[cfg(target_arch = "x86_64")]
+            UPDATE_STATUS => {
+                let state = self.update.state();
+                return if state == 4 && (self.recording.is_some() || WRITERS.load(Relaxed) != 0) { 6 } else { state };
+            }
             #[cfg(target_arch = "x86_64")]
             UPDATE_QUIT if self.recording.is_none() && WRITERS.load(Relaxed) == 0 => {
                 if let Err(e) = self.update.install() {
                     log(&format!("Update failed: {e:#}"));
                     self.update.failed();
                 } else {
-                    return self.command(QUIT);
+                    self.command(QUIT);
+                    return 1;
                 }
+                return 0;
             }
+            #[cfg(target_arch = "x86_64")]
+            UPDATE_QUIT => return 0,
             QUIT => {
                 if let Some(r) = self.recording.take() {
                     let recorder = self.recorder.lock().unwrap().clone();
@@ -376,7 +387,7 @@ fn with_app<T>(f: impl FnOnce(&mut App) -> T) -> Option<T> {
 extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match message {
         #[cfg(target_arch = "x86_64")]
-        COMMAND | WM_HOTKEY if matches!(w.0, UPDATE_CHECK | UPDATE_QUIT) => return LRESULT(0),
+        WM_HOTKEY if matches!(w.0, UPDATE_CHECK | UPDATE_QUIT | UPDATE_STATUS) => return LRESULT(0),
         WM_HOTKEY if w.0 == OPEN => open_review(true),
         COMMAND | WM_HOTKEY => return LRESULT(with_app(|a| a.command(w.0)).unwrap_or(0)),
         WM_TIMER if w.0 == RELEASE_KEYS => drop(with_app(|a| a.register_keys())),

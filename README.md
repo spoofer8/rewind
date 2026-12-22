@@ -25,13 +25,10 @@ A Windows replay buffer, screen recorder, and clip editor written in Rust.
 ## Quick start
 
 1. Download the **Windows x64 ZIP** from [Releases](https://github.com/spoofer8/rewind/releases/latest) and extract it to a folder you plan to keep. Rewind is portable and unsigned.
-2. Run `rewind.exe`. It starts buffering in the tray. Press <kbd>Alt</kbd> + <kbd>F10</kbd> to save a replay.
-3. To review or export clips, place the files below beside `rewind.exe`, then press <kbd>Alt</kbd> + <kbd>Z</kbd> to open the viewer. **Recording alone doesn’t need either download.**
+2. Run `rewind.exe`. It opens the viewer and starts buffering in the tray. Press <kbd>Alt</kbd> + <kbd>F10</kbd> to save a replay.
+3. Keep the bundled `libmpv-2.dll` and `ffmpeg.exe` beside `rewind.exe`. No separate downloads are needed for playback or export.
 
-| File | What it adds | Where to get it |
-| :--- | :--- | :--- |
-| `libmpv-2.dll` | Clip playback | Windows x64 **libmpv** from [mpv’s installation page](https://mpv.io/installation/). The standalone `mpv.exe` won’t work in its place. |
-| `ffmpeg.exe` | Thumbnails, waveforms, and export | A [Windows x64 FFmpeg build](https://ffmpeg.org/download.html#build-windows). Export uses `h264_nvenc`, `h264_amf`, or `h264_mf`. |
+Check for new releases under **Settings → Updates**. Save any replay you want to keep before installing an update and restarting Rewind.
 
 > [!NOTE]
 > Rewind targets **Windows 11 x64** and needs a GPU driver that exposes hardware H.264 encoding through Media Foundation. The release was tested on NVIDIA; AMD has not been hardware-verified.

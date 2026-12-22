@@ -14,7 +14,7 @@ use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 const REPO: &str = "spoofer8/rewind";
 #[cfg(all(windows, target_arch = "x86_64"))]
-const MAX_ZIP: u64 = 64 * 1024 * 1024;
+const MAX_ZIP: u64 = 128 * 1024 * 1024;
 const MAX_EXE: u64 = 32 * 1024 * 1024;
 
 fn version(s: &str) -> Option<[u32; 3]> {
@@ -115,7 +115,7 @@ pub(crate) fn prepare(exe: &Path) -> Result<Option<Staged>> {
         )
         .https_only(true)
         .max_redirects(4)
-        .timeout_global(Some(Duration::from_secs(30)))
+        .timeout_global(Some(Duration::from_secs(180)))
         .build()
         .into();
     let json = agent
@@ -219,6 +219,15 @@ impl Check {
                 .and_then(|exe| prepare(&exe));
             let _ = tx.send(result);
         });
+    }
+
+    pub fn state(&mut self) -> isize {
+        self.poll();
+        if self.ready.is_some() { 4 }
+        else if self.pending.is_some() { 2 }
+        else if self.status == "Up to date" { 3 }
+        else if self.status.is_empty() { 1 }
+        else { 5 }
     }
 
     pub fn menu(&mut self) -> (String, bool) {

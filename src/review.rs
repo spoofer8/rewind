@@ -138,7 +138,7 @@ struct App {
 impl App {
     fn new(cc: &eframe::CreationContext) -> Result<Self> {
         theme::apply(&cc.egui_ctx);
-        window::blur_behind();
+        window::decorate();
         let gl = cc.gl.clone().context("OpenGL is not available")?;
         let player = window::player(cc).map_err(|err| background::log(&format!("Playback unavailable: {err:#}"))).ok();
         let (texture, framebuffer) = unsafe {

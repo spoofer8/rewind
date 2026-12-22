@@ -151,6 +151,7 @@ impl App {
         egui::ScrollArea::vertical().auto_shrink(false).show(&mut page, |ui| {
             ui.set_max_width(area.width() - 14.0);
             ui.spacing_mut().item_spacing.y = 0.0;
+            self.updates(ui, changed);
             self.rows(ui);
             ui.add_space(16.0);
         });
@@ -159,6 +160,40 @@ impl App {
             let mut bar = ui.new_child(UiBuilder::new().max_rect(bar).layout(Layout::right_to_left(Align::Center)));
             self.save_bar(&mut bar);
         }
+    }
+
+    fn updates(&mut self, ui: &mut Ui, changed: bool) {
+        section(ui, "updates", |ui| {
+            #[cfg(target_arch = "x86_64")]
+            {
+                let state = background::send(background::UPDATE_STATUS).unwrap_or(0);
+                let (note, action, command) = match state {
+                    1 => ("checks automatically", "check for updates", background::UPDATE_CHECK),
+                    2 => ("checking or downloading from GitHub…", "checking…", 0),
+                    3 => ("you’re up to date", "check again", background::UPDATE_CHECK),
+                    4 if changed => ("save or discard your settings first", "install and quit", 0),
+                    4 if self.job.is_some() => ("wait for the export to finish", "install and quit", 0),
+                    4 => ("save your replay before installing", "install and quit", background::UPDATE_QUIT),
+                    5 => ("update failed; see rewind.log", "retry", background::UPDATE_CHECK),
+                    6 => ("finish recording or saving first", "install and quit", 0),
+                    _ => ("start or restart the tray app to check", "check for updates", 0),
+                };
+                row(ui, concat!("Rewind v", env!("CARGO_PKG_VERSION")), note, |ui, id| {
+                    let clicked = ui.add_enabled_ui(command != 0, |ui| button(ui, "", action, action, command == background::UPDATE_QUIT).labelled_by(id).clicked()).inner;
+                    if clicked {
+                        let result = background::send(command);
+                        if command == background::UPDATE_QUIT && result == Some(1) {
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        } else {
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                });
+                if state == 2 { ui.ctx().request_repaint_after(Duration::from_secs(1)); }
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            row(ui, concat!("Rewind v", env!("CARGO_PKG_VERSION")), "automatic updates are available on x64", |_, _| {});
+        });
     }
 
     fn rows(&mut self, ui: &mut Ui) {

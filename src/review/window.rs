@@ -7,16 +7,24 @@ use eframe::egui::viewport::ResizeDirection as Edge;
 use eframe::egui::{self, Color32, CursorIcon, PointerButton, Rect, Role, Sense, Stroke, StrokeKind, Ui, ViewportCommand as Do, WidgetInfo, pos2, vec2};
 use windows::Win32::Graphics::Dwm::{DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute};
 use windows::Win32::UI::Controls::MARGINS;
-use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{CreateIcon, FindWindowW, ICON_BIG, SendMessageW, WM_SETICON};
 
 /// Width of the minimise, maximise and close buttons.
 const BUTTON: f32 = 40.0;
 
 /// Asks Windows 11 to blur what is behind the window. Windows 10 shows it unblurred.
-pub(super) fn blur_behind() {
+pub(super) fn decorate() {
     let (dark, blur) = (1u32, DWMSBT_TRANSIENTWINDOW);
     unsafe {
         if let Ok(window) = FindWindowW(None, TITLE) {
+            // winit sets only the small icon; Explorer needs the big icon even before the viewer has focus.
+            let pixels = crate::background::mark([ACCENT.b(), ACCENT.g(), ACCENT.r()]);
+            let mask = [0u8; 32 * 32 / 8];
+            if let Ok(icon) = CreateIcon(None, 32, 32, 1, 32, mask.as_ptr(), pixels.as_ptr()) {
+                // Keep the handle alive for the lifetime of this single-window process.
+                SendMessageW(window, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(icon.0 as isize)));
+            }
             let _ = DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const dark).cast(), 4);
             // Without this nothing inside the window is blurred. The usual -1 would also draw Windows' own buttons behind ours.
             let everything = MARGINS { cyBottomHeight: 20_000, ..Default::default() };
