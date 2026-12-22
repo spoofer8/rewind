@@ -19,3 +19,6 @@ pub mod share;
 pub mod theme;
 #[cfg(windows)]
 pub mod video;
+
+#[cfg(any(all(windows, target_arch = "x86_64"), test))]
+mod update;

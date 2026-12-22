@@ -1,6 +1,6 @@
 [package]
 name = "rewind"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 
 [dependencies]
@@ -10,6 +10,9 @@ ureq = { version = "3.6.0", default-features = false, features = ["native-tls"] 
 xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
 
 [target.'cfg(windows)'.dependencies]
+sha2 = "0.10.9"
+tempfile = "3"
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "accesskit"] }
 libloading = "0.9.1"
 windows = { version = "0.101.0", features = [
@@ -52,3 +55,7 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+[target.'cfg(not(windows))'.dev-dependencies]
+sha2 = "0.10.9"
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }

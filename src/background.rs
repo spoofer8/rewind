@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, mpsc};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::{env, fs, process, thread, time::Duration};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
@@ -35,6 +36,10 @@ pub const STATUS: usize = 6;
 pub const RELEASE_KEYS: usize = 8;
 /// Capture ended, which also ended any recording.
 const CUT: usize = 7;
+#[cfg(target_arch = "x86_64")]
+const UPDATE_CHECK: usize = 9;
+#[cfg(target_arch = "x86_64")]
+const UPDATE_QUIT: usize = 10;
 pub const IS_CAPTURING: isize = 1;
 pub const IS_RECORDING: isize = 2;
 /// Another program already uses one of the hotkeys.
@@ -65,6 +70,8 @@ struct App {
     recording: Option<Recording>,
     key_taken: bool,
     taskbar_created: u32,
+    #[cfg(target_arch = "x86_64")]
+    update: crate::update::Check,
 }
 
 thread_local!(static APP: RefCell<Option<App>> = const { RefCell::new(None) });
@@ -90,12 +97,20 @@ pub fn run() -> Result<()> {
         let (restart, settings) = mpsc::channel();
         let shared = recorder.clone();
         thread::spawn(move || keep_capturing(&shared, settings));
-        let mut app =
-            App { window, config, recorder, restart, recording: None, key_taken: false, taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")) };
+        let mut app = App {
+            window, config, recorder, restart, recording: None, key_taken: false,
+            taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
+            #[cfg(target_arch = "x86_64")]
+            update: Default::default(),
+        };
         app.apply();
         app.capture();
         app.show_icon(NIM_ADD);
         APP.with(|a| a.replace(Some(app)));
+        #[cfg(target_arch = "x86_64")]
+        {
+            SetTimer(Some(window), UPDATE_CHECK, 15_000, None);
+        }
 
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).as_bool() {
@@ -214,6 +229,17 @@ impl App {
                 self.release_keys();
                 unsafe { SetTimer(Some(self.window), RELEASE_KEYS, 3000, None) };
             }
+            #[cfg(target_arch = "x86_64")]
+            UPDATE_CHECK => self.update.start(),
+            #[cfg(target_arch = "x86_64")]
+            UPDATE_QUIT if self.recording.is_none() && WRITERS.load(Relaxed) == 0 => {
+                if let Err(e) = self.update.install() {
+                    log(&format!("Update failed: {e:#}"));
+                    self.update.failed();
+                } else {
+                    return self.command(QUIT);
+                }
+            }
             QUIT => {
                 if let Some(r) = self.recording.take() {
                     let recorder = self.recorder.lock().unwrap().clone();
@@ -262,10 +288,14 @@ impl App {
     }
 }
 
+static WRITERS: AtomicUsize = AtomicUsize::new(0);
+
 /// Finishes a clip off the window's thread, then says how it went with a sound.
 fn report(finish: impl FnOnce() -> Result<PathBuf> + Send + 'static) {
+    WRITERS.fetch_add(1, Relaxed);
     thread::spawn(move || {
         let done = finish();
+        WRITERS.fetch_sub(1, Relaxed);
         match &done {
             Ok(path) => log(&format!("Saved {}", path.display())),
             Err(e) => log(&format!("Not saved: {e:#}")),
@@ -312,13 +342,14 @@ fn set_autostart(on: bool) -> Result<()> {
     Ok(())
 }
 
-fn menu(window: HWND, recording: bool) -> Result<usize> {
+fn menu(window: HWND, recording: bool, update_items: impl FnOnce(HMENU) -> Result<()>) -> Result<usize> {
     unsafe {
         let menu = CreatePopupMenu()?;
         AppendMenuW(menu, MF_STRING, OPEN, w!("Open Rewind"))?;
         AppendMenuW(menu, MF_STRING, SAVE, w!("Save replay"))?;
         AppendMenuW(menu, MF_STRING, RECORD, if recording { w!("Stop recording") } else { w!("Start recording") })?;
         AppendMenuW(menu, MF_SEPARATOR, 0, None)?;
+        update_items(menu)?;
         AppendMenuW(menu, MF_STRING, QUIT, w!("Quit"))?;
         let mut at = POINT::default();
         GetCursorPos(&mut at)?;
@@ -339,12 +370,28 @@ fn with_app<T>(f: impl FnOnce(&mut App) -> T) -> Option<T> {
 
 extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match message {
+        #[cfg(target_arch = "x86_64")]
+        COMMAND | WM_HOTKEY if matches!(w.0, UPDATE_CHECK | UPDATE_QUIT) => return LRESULT(0),
         COMMAND | WM_HOTKEY => return LRESULT(with_app(|a| a.command(w.0)).unwrap_or(0)),
-        WM_TIMER => drop(with_app(|a| a.register_keys())),
+        WM_TIMER if w.0 == RELEASE_KEYS => drop(with_app(|a| a.register_keys())),
+        #[cfg(target_arch = "x86_64")]
+        WM_TIMER if w.0 == UPDATE_CHECK => {
+            unsafe { SetTimer(Some(window), UPDATE_CHECK, 6 * 60 * 60 * 1000, None) };
+            let _ = with_app(|a| a.update.start());
+        }
         TRAY if l.0 as u32 == WM_LBUTTONUP => drop(with_app(|a| a.command(OPEN))),
         TRAY if l.0 as u32 == WM_RBUTTONUP => {
             let recording = with_app(|a| a.recording.is_some()).unwrap_or(false);
-            if let Ok(picked) = menu(window, recording) {
+            let add = |menu| {
+                #[cfg(target_arch = "x86_64")]
+                if let Some((label, ready)) = with_app(|a| a.update.menu()) {
+                    let flags = if ready && (recording || WRITERS.load(Relaxed) != 0) { MF_STRING | MF_GRAYED } else { MF_STRING };
+                    unsafe { AppendMenuW(menu, flags, if ready { UPDATE_QUIT } else { UPDATE_CHECK }, &HSTRING::from(label))? };
+                }
+                let _ = menu;
+                Ok(())
+            };
+            if let Ok(picked) = menu(window, recording, add) {
                 with_app(|a| a.command(picked));
             }
         }

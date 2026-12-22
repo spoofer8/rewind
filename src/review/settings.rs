@@ -181,7 +181,7 @@ impl App {
                 list.response.labelled_by(id);
             });
             let memory = d.seconds as u64 * d.mbps as u64 / 8;
-            row(ui, "Replay length", &format!("at most about {memory} MB of memory"), |ui, id| {
+            row(ui, "Replay length", &format!("about {memory} MB at target bitrate"), |ui, id| {
                 amount(ui, id, &mut d.seconds, 5..=1200, " s", true);
             });
             row(ui, "Quality", "higher is sharper, with larger files", |ui, id| {

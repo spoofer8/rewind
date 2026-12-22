@@ -37,7 +37,7 @@ pub fn thumbnail(ffmpeg: &Path, input: &Path) -> Result<Vec<u8>> {
     let [w, h] = THUMB;
     let filter = format!("scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}");
     let output = ["-an", "-frames:v", "1", "-vf", &filter, "-f", "rawvideo", "-pix_fmt", "rgba"];
-    let pixels = start(ffmpeg, &[], input, &output)?.wait_with_output()?.stdout;
+    let pixels = start(ffmpeg, &["-threads", "1"], input, &output)?.wait_with_output()?.stdout;
     anyhow::ensure!(pixels.len() == w * h * 4, "No picture in {}", input.display());
     Ok(pixels)
 }

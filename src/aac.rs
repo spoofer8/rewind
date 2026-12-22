@@ -3,7 +3,7 @@
 use crate::audio::{BLOCK, RATE};
 use crate::video::SECOND;
 use anyhow::Result;
-use std::{mem::ManuallyDrop, ptr, slice};
+use std::{mem::ManuallyDrop, ptr, slice, sync::Arc};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
 use windows::core::GUID;
@@ -18,7 +18,7 @@ pub struct Aac {
     next: i64,
     quiet: u32,
     /// The packet that silence turns into.
-    silence: Vec<u8>,
+    silence: Arc<[u8]>,
 }
 
 impl Aac {
@@ -43,11 +43,11 @@ impl Aac {
             let out = MFCreateSample()?;
             out.AddBuffer(&MFCreateMemoryBuffer(mft.GetOutputStreamInfo(0)?.cbSize.max(8192))?)?;
             mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
-            Ok(Self { mft, out, fed: 0, next: block, quiet: 0, silence: Vec::new() })
+            Ok(Self { mft, out, fed: 0, next: block, quiet: 0, silence: Arc::default() })
         }
     }
 
-    pub fn encode(&mut self, pcm: &[[i16; 2]; BLOCK], mut on_packet: impl FnMut(i64, Vec<u8>)) -> Result<()> {
+    pub fn encode(&mut self, pcm: &[[i16; 2]; BLOCK], mut on_packet: impl FnMut(i64, Arc<[u8]>)) -> Result<()> {
         self.quiet = if pcm.iter().any(|f| *f != [0; 2]) { 0 } else { self.quiet + 1 };
         // Most tracks are silent most of the time, and more silence would only give the same packet again.
         if self.quiet > SETTLED {
@@ -81,7 +81,7 @@ impl Aac {
                 let buffer = self.out.GetBufferByIndex(0)?;
                 let (mut data, mut len) = (ptr::null_mut(), 0);
                 buffer.Lock(&mut data, None, Some(&mut len))?;
-                let packet = slice::from_raw_parts(data, len as usize).to_vec();
+                let packet = Arc::from(slice::from_raw_parts(data, len as usize));
                 buffer.Unlock()?;
                 buffer.SetCurrentLength(0)?;
                 if self.quiet == SETTLED {
@@ -113,6 +113,6 @@ mod tests {
         }
         assert!(packets.iter().map(|p| p.0).eq(100..100 + packets.len() as i64));
         assert!(packets.len() >= 87 && aac.fed == 90 - 22, "{} packets from {} blocks", packets.len(), aac.fed);
-        assert!(packets[45].1 == packets[55].1 && packets[20].1 != packets[45].1 && packets[80].1 != packets[45].1);
+        assert!(Arc::ptr_eq(&packets[45].1, &packets[55].1) && packets[20].1 != packets[45].1 && packets[80].1 != packets[45].1);
     }
 }

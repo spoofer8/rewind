@@ -52,7 +52,7 @@ pub struct Packet {
     pub lane: usize,
     /// Position on the shared clock, counted in blocks. Every lane has every block.
     pub block: i64,
-    pub data: Vec<u8>,
+    pub data: std::sync::Arc<[u8]>,
 }
 
 fn sample_at(time: i64) -> i64 {
