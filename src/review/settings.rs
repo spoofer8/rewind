@@ -54,8 +54,8 @@ fn short(path: &Path) -> String {
     if extra == 0 { text.into() } else { format!("\u{2026}{}", text.chars().skip(extra + 1).collect::<String>()) }
 }
 
-/// Shows Explorer's folder dialog in front of the window, on its own thread so the window keeps drawing.
-fn pick_folder(ctx: &egui::Context, from: PathBuf) -> mpsc::Receiver<PathBuf> {
+/// Shows Explorer's file or folder dialog in front of the window, on its own thread so the window keeps drawing.
+fn pick_path(ctx: &egui::Context, from: PathBuf, sound: bool) -> mpsc::Receiver<PathBuf> {
     let (picked, folder) = mpsc::channel();
     let (ctx, owner) = (ctx.clone(), unsafe { GetActiveWindow() }.0 as usize);
     thread::spawn(move || {
@@ -63,7 +63,13 @@ fn pick_folder(ctx: &egui::Context, from: PathBuf) -> mpsc::Receiver<PathBuf> {
             unsafe {
                 CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
                 let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL)?;
-                dialog.SetOptions(dialog.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)?;
+                if sound {
+                    use windows::{core::w, Win32::UI::Shell::Common::COMDLG_FILTERSPEC};
+                    dialog.SetOptions(dialog.GetOptions()? | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM)?;
+                    dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("WAV audio"), pszSpec: w!("*.wav") }])?;
+                } else {
+                    dialog.SetOptions(dialog.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)?;
+                }
                 if let Ok(folder) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(from.as_path()), None) {
                     dialog.SetFolder(&folder)?;
                 }
@@ -143,6 +149,10 @@ impl App {
         if let Some(folder) = self.folder.as_ref().and_then(|f| f.try_recv().ok()) {
             self.draft.folder = folder;
         }
+        if let Some(path) = self.sound_file.as_ref().and_then(|f| f.try_recv().ok()) {
+            if crate::config::is_wave_path(&path) { self.draft.replay_sound = Some(path); }
+            else { self.message = "Choose a WAV file".into(); }
+        }
         let changed = self.draft != self.config || !self.token.trim().is_empty();
         let side = ((ui.available_width() - 860.0) / 2.0).max(0.0);
         let area = ui.available_rect_before_wrap().shrink2(vec2(side, 0.0));
@@ -202,7 +212,21 @@ impl App {
             row(ui, "Clip folder", "where everything is saved", |ui, _| {
                 let r = button(ui, "", &short(&d.folder), &format!("Change the clip folder, now {}", d.folder.display()), false);
                 if r.on_hover_text(d.folder.to_string_lossy()).clicked() {
-                    self.folder = Some(pick_folder(ui.ctx(), d.folder.clone()));
+                    self.folder = Some(pick_path(ui.ctx(), d.folder.clone(), false));
+                }
+            });
+            let sound = d.replay_sound.as_deref().map(short).unwrap_or_else(|| "hitmarker".into());
+            row(ui, "Replay saved sound", &sound, |ui, _| {
+                if button(ui, "", "choose WAV", "Choose replay sound", false).clicked() {
+                    let from = d.replay_sound.as_deref().and_then(Path::parent).unwrap_or(&d.folder);
+                    self.sound_file = Some(pick_path(ui.ctx(), from.into(), true));
+                }
+                if button(ui, "", "preview", "Preview replay sound", false).clicked()
+                    && !background::play_alert(d.replay_sound.as_deref()) {
+                    self.message = "Could not play this sound. Try a PCM WAV file.".into();
+                }
+                if d.replay_sound.is_some() && button(ui, "", "reset", "Use hitmarker", false).clicked() {
+                    d.replay_sound = None;
                 }
             });
             row(ui, "Monitor", "the screen that is recorded", |ui, id| {

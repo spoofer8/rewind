@@ -186,25 +186,25 @@ impl App {
             SAVE => {
                 let recorder = self.recorder.lock().unwrap().clone();
                 let saving = recorder.save_replay(self.clip_path("Replay"));
-                report(move || recorder.finish(saving?));
+                report(Some(self.config.replay_sound.clone()), move || recorder.finish(saving?));
             }
             RECORD => match self.recording.take() {
                 Some(recording) => {
                     let recorder = self.recorder.lock().unwrap().clone();
-                    report(move || recorder.finish(recording));
+                    report(None, move || recorder.finish(recording));
                 }
                 None => match self.recorder.lock().unwrap().start_recording(self.clip_path("Recording")) {
                     Ok(r) => {
                         self.recording = Some(r);
                         let _ = unsafe { MessageBeep(MB_OK) };
                     }
-                    Err(e) => report(|| Err(e)),
+                    Err(e) => report(None, || Err(e)),
                 },
             },
             CUT => {
                 if let Some(recording) = self.recording.take() {
                     let recorder = self.recorder.lock().unwrap().clone();
-                    report(move || {
+                    report(None, move || {
                         let path = recorder.finish(recording)?;
                         bail!("Capture was interrupted, so the recording ends early: {}", path.display())
                     });
@@ -299,7 +299,7 @@ impl App {
 static WRITERS: AtomicUsize = AtomicUsize::new(0);
 
 /// Finishes a clip off the window's thread, then says how it went with a sound.
-fn report(finish: impl FnOnce() -> Result<PathBuf> + Send + 'static) {
+fn report(replay: Option<Option<PathBuf>>, finish: impl FnOnce() -> Result<PathBuf> + Send + 'static) {
     WRITERS.fetch_add(1, Relaxed);
     thread::spawn(move || {
         let done = finish();
@@ -308,8 +308,28 @@ fn report(finish: impl FnOnce() -> Result<PathBuf> + Send + 'static) {
             Ok(path) => log(&format!("Saved {}", path.display())),
             Err(e) => log(&format!("Not saved: {e:#}")),
         }
+        if done.is_ok() && let Some(sound) = replay {
+            if !play_alert(sound.as_deref()) {
+                log("Custom sound unavailable; using hitmarker");
+                play_alert(None);
+            }
+            return;
+        }
         let _ = unsafe { MessageBeep(if done.is_ok() { MB_ICONASTERISK } else { MB_ICONERROR }) };
     });
+}
+
+pub(crate) fn play_alert(path: Option<&std::path::Path>) -> bool {
+    use windows::Win32::Media::Audio::{PlaySoundA, PlaySoundW, SND_ASYNC, SND_FILENAME, SND_MEMORY, SND_NODEFAULT};
+    use windows::core::PCSTR;
+    const CLICK: &[u8] = include_bytes!("hitmarker.wav");
+    // The built-in WAV has static storage for the entire asynchronous playback.
+    unsafe {
+        match path {
+            Some(file) => PlaySoundW(&HSTRING::from(file), None, SND_FILENAME | SND_ASYNC | SND_NODEFAULT),
+            None => PlaySoundA(PCSTR(CLICK.as_ptr()), None, SND_MEMORY | SND_ASYNC | SND_NODEFAULT),
+        }.as_bool()
+    }
 }
 
 /// The app's mark, a ring with a dot, as 32x32 pixels in the given channel order plus alpha.

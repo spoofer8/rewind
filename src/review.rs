@@ -110,6 +110,7 @@ struct App {
     key_recorder: Option<KeyRecorder>,
     /// A folder being picked in Explorer's dialog.
     folder: Option<mpsc::Receiver<PathBuf>>,
+    sound_file: Option<mpsc::Receiver<PathBuf>>,
     thumbs: Thumbs,
     token: String,         // a new upload token being entered
     monitors: Vec<(String, String)>,
@@ -155,6 +156,7 @@ impl App {
             hwnd, backdrop_pending: true,
             key_recorder: None,
             folder: None,
+            sound_file: None,
             thumbs: Thumbs::new(&cc.egui_ctx),
             token: String::new(),
             monitors: Vec::new(),

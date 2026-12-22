@@ -21,9 +21,15 @@ pub struct Config {
     pub fireshare: String,
     /// How much shows through the clip window, in percent.
     pub translucency: u32,
+    /// No path means the built-in hitmarker.
+    pub replay_sound: Option<PathBuf>,
 }
 
 const AUDIO: [&str; 4] = ["game_audio", "voice_audio", "mic_audio", "other_audio"];
+
+pub fn is_wave_path(path: &Path) -> bool {
+    path.is_absolute() && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
+}
 
 impl Default for Config {
     fn default() -> Self {
@@ -41,6 +47,7 @@ impl Default for Config {
             autostart: true,
             fireshare: String::new(),
             translucency: 25,
+            replay_sound: None,
         }
     }
 }
@@ -81,6 +88,7 @@ impl Config {
                 "open_key" if hotkey(v).is_some() => c.open_key = v.into(),
                 "autostart" => c.autostart = v == "true",
                 "fireshare" if v.starts_with("https://") => c.fireshare = v.trim_end_matches('/').into(),
+                "replay_sound" if is_wave_path(Path::new(v)) => c.replay_sound = Some(v.into()),
                 "translucency" => c.translucency = number(c.translucency, 0, 90),
                 _ => {}
             }
@@ -89,12 +97,13 @@ impl Config {
     }
 
     fn to_text(&self) -> String {
-        let Self { folder, monitor, seconds, fps, mbps, audio, save_key, record_key, open_key, autostart, fireshare, translucency } = self;
+        let Self { folder, monitor, seconds, fps, mbps, audio, save_key, record_key, open_key, autostart, fireshare, translucency, replay_sound } = self;
+        let sound = replay_sound.as_deref().unwrap_or(Path::new("")).display();
         let audio: String = AUDIO.iter().zip(audio).map(|(key, device)| format!("{key} = {device}\n")).collect();
         format!(
             "folder = {}\nmonitor = {monitor}\nseconds = {seconds}\nfps = {fps}\nmbps = {mbps}\nsave_key = {save_key}\n\
              record_key = {record_key}\nopen_key = {open_key}\nautostart = {autostart}\nfireshare = {fireshare}\n\
-             translucency = {translucency}\n{audio}",
+             translucency = {translucency}\nreplay_sound = {sound}\n{audio}",
             folder.display()
         )
     }
@@ -205,6 +214,17 @@ mod tests {
         assert!(!c.same_capture(&Config { audio: Default::default(), ..c.clone() }));
         let bad = Config::parse("seconds = 0\nmbps = lots\nfolder = clips\nfireshare = http://x\nsave_key = A\nnonsense\n");
         assert_eq!(bad, Config { seconds: 5, ..Default::default() });
+    }
+
+    #[test]
+    fn replay_alert_is_optional_and_never_restarts_capture() {
+        let old = Config::parse("replay_sound = relative.wav");
+        assert!(old.replay_sound.is_none());
+        let path = if cfg!(windows) { r"D:\sounds\clip = saved.WAV" } else { "/sounds/clip = saved.WAV" };
+        let custom = Config { replay_sound: Some(path.into()), ..old.clone() };
+        assert_eq!(Config::parse(&custom.to_text()).replay_sound, custom.replay_sound);
+        assert!(old.same_capture(&custom));
+        assert!(!is_wave_path(&Path::new(path).with_extension("exe")));
     }
 
     #[test]
