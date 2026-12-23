@@ -137,23 +137,43 @@ impl App {
         ui.painter().rect_filled(screen, 0.0, Color32::BLACK);
         self.video(ui, frame, screen);
         let still = ui.input(|i| i.pointer.time_since_last_movement());
-        if still >= REST && self.drag.is_none() {
+        if still >= REST && self.drag.is_none() && !egui::Popup::is_any_open(ui.ctx()) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::None);
             return;
         }
-        ui.ctx().request_repaint_after(Duration::from_secs_f32((REST - still).max(0.0) + 0.05));
+        if still < REST {
+            ui.ctx().request_repaint_after(Duration::from_secs_f32(REST - still + 0.05));
+        }
 
         let strip = screen.with_min_y(screen.bottom() - 58.0);
         ui.painter().rect_filled(strip, 0.0, Color32::from_black_alpha(190));
         let row = strip.shrink2(vec2(14.0, 6.0));
-        let mut left = ui.new_child(UiBuilder::new().max_rect(row.with_max_x(row.left() + 130.0)).layout(Layout::left_to_right(Align::Center)));
+        let mut left = ui.new_child(UiBuilder::new().max_rect(row.with_max_x(row.left() + 230.0)).layout(Layout::left_to_right(Align::Center)));
         self.play_button(&mut left);
+        self.speed_menu(&mut left);
         left.label(egui::RichText::new(time_text(self.position())).font(text(14.0)).color(INK));
         let mut right = ui.new_child(UiBuilder::new().max_rect(row.with_min_x(row.right() - 60.0)).layout(Layout::right_to_left(Align::Center)));
         if button(&mut right, "", "exit", "Leave fullscreen", false).clicked() {
             self.set_full(ui.ctx(), false);
         }
-        self.slim_timeline(ui, Rect::from_min_max(row.min + vec2(142.0, 0.0), row.max - vec2(72.0, 2.0)));
+        self.slim_timeline(ui, Rect::from_min_max(row.min + vec2(242.0, 0.0), row.max - vec2(72.0, 2.0)));
+    }
+
+    fn speed_menu(&mut self, ui: &mut Ui) {
+        let Some(player) = &self.player else { return };
+        let current = player.number("speed").unwrap_or(1.0);
+        let mut selected = current;
+        egui::ComboBox::from_id_salt("playback-speed")
+            .width(72.0)
+            .selected_text(format!("{current}×"))
+            .show_ui(ui, |ui| {
+                for rate in [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0] {
+                    ui.selectable_value(&mut selected, rate, format!("{rate}×"));
+                }
+            }).response.on_hover_text("playback speed");
+        if selected != current && let Err(e) = player.set("speed", &selected.to_string()) {
+            self.message = format!("Could not change playback speed: {e:#}");
+        }
     }
 
     fn play_button(&mut self, ui: &mut Ui) {
@@ -165,6 +185,9 @@ impl App {
 
     fn controls(&mut self, ui: &mut Ui) {
         let Some((selected, frame)) = self.open.as_ref().filter(|o| o.ready).map(|o| (o.end - o.start, o.frame)) else { return };
+        if ui.available_width() < 720.0 {
+            ui.spacing_mut().item_spacing.x = 2.0;
+        }
         if button(ui, "", "<", "Previous frame", false).on_hover_text("previous frame (,)").clicked() {
             self.jump(-frame);
         }
@@ -172,9 +195,8 @@ impl App {
         if button(ui, "", ">", "Next frame", false).on_hover_text("next frame (.)").clicked() {
             self.jump(frame);
         }
-        ui.add_space(4.0);
-        ui.label(egui::RichText::new(time_text(self.position())).font(text(16.0)).color(INK));
-        ui.add_space(4.0);
+        self.speed_menu(ui);
+        ui.label(egui::RichText::new(time_text(self.position())).font(text(14.0)).color(INK));
         if button(ui, "i", "start", "Start here", false).on_hover_text("cut everything before this moment").clicked() {
             self.start_here();
         }

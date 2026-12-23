@@ -27,7 +27,7 @@ const PLAYBACK_RESTART: c_int = 21;
 const PROPERTY_CHANGE: c_int = 22;
 
 /// Values mpv reports by itself. Asking for one waits until mpv has finished what it is doing, such as a seek.
-const WATCHED: [&str; 5] = ["path", "duration", "time-pos", "pause", "eof-reached"];
+const WATCHED: [&str; 6] = ["speed", "path", "duration", "time-pos", "pause", "eof-reached"];
 
 #[repr(C)]
 struct Param {
@@ -217,7 +217,7 @@ impl Player {
     pub fn load(&self, path: &Path) -> Result<()> {
         self.seeking.set(None);
         self.wanted.set(None);
-        for name in WATCHED.iter().filter(|n| **n != "pause") {
+        for name in WATCHED.iter().filter(|n| !matches!(**n, "pause" | "speed")) {
             self.watched.borrow_mut().insert(name.to_string(), None);
         }
         self.command(&["loadfile", &path.to_string_lossy()])
