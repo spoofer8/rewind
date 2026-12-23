@@ -1,6 +1,6 @@
 [package]
 name = "rewind"
-version = "0.1.9"
+version = "0.1.10"
 edition = "2024"
 
 [dependencies]
@@ -48,6 +48,7 @@ windows = { version = "0.101.0", features = [
     "Win32_UI_Shell_Common",
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_Controls",
+    "Win32_UI_Accessibility",
     "Win32_UI_WindowsAndMessaging",
 ] }
 windows-core = "0.101.0"

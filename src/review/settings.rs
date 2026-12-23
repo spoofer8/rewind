@@ -229,10 +229,15 @@ impl App {
                     d.replay_sound = None;
                 }
             });
-            row(ui, "Monitor", "the screen that is recorded", |ui, id| {
-                let name = self.monitors.iter().find(|m| m.0 == d.monitor).map_or("primary", |m| &m.1);
+            let follow = d.monitor == video::FOLLOW;
+            let note = if follow { "captures the entire screen of the active app" } else { "the screen that is recorded" };
+            row(ui, "Monitor", note, |ui, id| {
+                let name = if follow { "follow focused app" } else {
+                    self.monitors.iter().find(|m| m.0 == d.monitor).map_or("primary", |m| &m.1)
+                };
                 let list = egui::ComboBox::from_id_salt("monitor").width(FIELD - 12.0).selected_text(name).show_ui(ui, |ui| {
                     ui.selectable_value(&mut d.monitor, String::new(), "primary");
+                    ui.selectable_value(&mut d.monitor, video::FOLLOW.into(), "follow focused app");
                     for (id, name) in &self.monitors {
                         ui.selectable_value(&mut d.monitor, id.clone(), name);
                     }

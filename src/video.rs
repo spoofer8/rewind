@@ -3,7 +3,7 @@
 
 use anyhow::{Context, Result, bail};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
+use std::sync::mpsc::{Receiver, sync_channel};
 use std::{mem::ManuallyDrop, ptr, thread, time::Duration};
 use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::*;
@@ -27,6 +27,9 @@ pub const SECOND: i64 = 10_000_000;
 
 /// Clips can only start at a keyframe, and jumping around in them is faster with many. More would cost sharpness.
 const KEYS_PER_SECOND: i64 = 2;
+
+pub(crate) mod focus;
+pub const FOLLOW: &str = "follow-focus";
 
 pub struct Settings {
     /// A [`Monitor::id`]. The primary monitor is used if it is not connected.
@@ -112,22 +115,32 @@ pub fn run(
 
     let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
     let item: GraphicsCaptureItem = unsafe { interop.CreateForMonitor(monitor.handle)? };
+    let follow = settings.monitor == FOLLOW;
+    let mut active = monitor.handle;
     let mut size = item.Size()?;
     let (width, height) = output_size(size);
     let encoder = Encoder::new(&gpu, width, height, settings)?;
     on_start(&Format { width, height, encoder: encoder.name.clone() });
 
-    let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&gpu.winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 3, size)?;
     let (arrived, frames) = sync_channel(1);
-    pool.FrameArrived(&TypedEventHandler::new(move |_, _| {
-        let _ = arrived.try_send(());
-        Ok(())
-    }))?;
-    let session = pool.CreateCaptureSession(&item)?;
-    // Both need newer Windows builds; without them there is a yellow border or some extra wakeups.
-    let _ = session.SetIsBorderRequired(false);
-    let _ = session.SetMinUpdateInterval(Duration::from_micros(500_000 / settings.fps as u64).try_into()?);
-    session.StartCapture()?;
+    let start = |item: &GraphicsCaptureItem, size| -> Result<_> {
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&gpu.winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 3, size)?;
+        let signal = arrived.clone();
+        pool.FrameArrived(&TypedEventHandler::new(move |_, _| {
+            let _ = signal.try_send(());
+            Ok(())
+        }))?;
+        let session = pool.CreateCaptureSession(item)?;
+        let _ = session.SetIsBorderRequired(false);
+        let _ = session.SetMinUpdateInterval(Duration::from_micros(500_000 / settings.fps as u64).try_into()?);
+        session.StartCapture().context("Starting display capture")?;
+        Ok((pool, session))
+    };
+    let (mut pool, mut session) = start(&item, size)?;
+    if follow {
+        focus::listen(Some(arrived.clone()));
+        focus::DIRTY.store(true, Relaxed);
+    }
 
     let (credit, credits) = sync_channel(64);
     let fps = settings.fps as i64;
@@ -136,26 +149,31 @@ pub fn run(
         let result = (|| -> Result<()> {
             let mut converter = Converter::new(&gpu, size, width, height)?;
             let mut last: Option<Direct3D11CaptureFrame> = None;
+            let mut deadline = std::time::Instant::now() + Duration::from_secs(1);
             let (mut last_slot, mut last_key) = (0, 0);
             while !stop.load(Relaxed) && !output.is_finished() {
+                if follow && focus::DIRTY.load(Relaxed) && focus::DIRTY.swap(false, std::sync::atomic::Ordering::Acquire)
+                    && let Some(next) = focus::current().filter(|m| *m != active)
+                {
+                    let switch = |target| -> Result<_> {
+                        let item: GraphicsCaptureItem = unsafe { interop.CreateForMonitor(target)? };
+                        let size = item.Size()?;
+                        let converter = Converter::new(&gpu, size, width, height)?;
+                        Ok((target, size, converter, start(&item, size)?))
+                    };
+                    if let Some(frame) = last.take() { frame.Close()?; }
+                    session.Close().context("Closing display session")?;
+                    pool.Close().context("Closing display frame pool")?;
+                    (active, size, converter, (pool, session)) = switch(next).or_else(|e| {
+                        crate::background::log(&format!("Display switch failed: {e:#}"));
+                        switch(active)
+                    })?;
+                    last_key = 0;
+                }
                 // A still screen sends no frames, so repeat the last one each second to keep time moving.
-                let time = match frames.recv_timeout(Duration::from_secs(1)) {
-                    Ok(()) => {
-                        let mut newest = None;
-                        while let Ok(f) = pool.TryGetNextFrame() {
-                            if let Some(old) = newest.replace(f) {
-                                Direct3D11CaptureFrame::Close(&old)?;
-                            }
-                        }
-                        let Some(f) = newest else { continue };
-                        let time = f.SystemRelativeTime()?.duration;
-                        if let Some(old) = last.replace(f) {
-                            old.Close()?;
-                        }
-                        time
-                    }
-                    Err(RecvTimeoutError::Timeout) => now(),
-                    Err(RecvTimeoutError::Disconnected) => bail!("Screen capture stopped"),
+                let time = match focus::receive(&frames, &pool, &mut last, &mut deadline)? {
+                    Some(time) => time,
+                    None => continue,
                 };
                 let Some(frame) = &last else { continue };
                 let slot = (time as i128 * fps as i128 / SECOND as i128) as i64;
@@ -181,6 +199,7 @@ pub fn run(
             }
             Ok(())
         })();
+        if follow { focus::listen(None); }
         let _ = session.Close();
         let _ = pool.Close();
         encoder.finish();

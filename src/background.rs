@@ -71,6 +71,7 @@ struct App {
     restart: mpsc::Sender<Config>,
     recording: Option<Recording>,
     key_taken: bool,
+    focus: crate::video::focus::Hooks,
     taskbar_created: u32,
     #[cfg(target_arch = "x86_64")]
     update: crate::update::Check,
@@ -100,7 +101,7 @@ pub fn run(show: bool) -> Result<()> {
         let shared = recorder.clone();
         thread::spawn(move || keep_capturing(&shared, settings));
         let mut app = App {
-            window, config, recorder, restart, recording: None, key_taken: false,
+            window, config, recorder, restart, recording: None, key_taken: false, focus: Default::default(),
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
             #[cfg(target_arch = "x86_64")]
             update: Default::default(),
@@ -167,6 +168,7 @@ impl App {
 
     /// Puts the settings into effect that do not touch capture.
     fn apply(&mut self) {
+        self.focus.enable(self.config.monitor == crate::video::FOLLOW);
         self.register_keys();
         if let Err(e) = set_autostart(self.config.autostart) {
             log(&format!("Could not change startup: {e:#}"));
