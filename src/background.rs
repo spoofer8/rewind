@@ -24,6 +24,7 @@ use windows::core::{HSTRING, PCWSTR, w};
 /// Sent to the background window with one of the commands below.
 const COMMAND: u32 = WM_APP + 1;
 const TRAY: u32 = WM_APP + 2;
+const TAG_BASE: usize = 100;
 pub const SAVE: usize = 1;
 pub const RECORD: usize = 2;
 pub const OPEN: usize = 3;
@@ -144,7 +145,7 @@ fn keep_capturing(shared: &Mutex<Arc<Recorder>>, settings: mpsc::Receiver<Config
 
 impl App {
     fn release_keys(&self) {
-        for id in [SAVE, RECORD, OPEN] {
+        for id in [SAVE, RECORD, OPEN].into_iter().chain(TAG_BASE..TAG_BASE + self.config.tags.len()) {
             let _ = unsafe { UnregisterHotKey(Some(self.window), id as i32) };
         }
     }
@@ -154,7 +155,8 @@ impl App {
         let _ = unsafe { KillTimer(Some(self.window), RELEASE_KEYS) };
         let c = &self.config;
         self.key_taken = false;
-        for (id, key) in [(SAVE, &c.save_key), (RECORD, &c.record_key), (OPEN, &c.open_key)] {
+        let tagged = c.tags.iter().enumerate().map(|(i, tag)| (TAG_BASE + i, &tag.key));
+        for (id, key) in [(SAVE, &c.save_key), (RECORD, &c.record_key), (OPEN, &c.open_key)].into_iter().chain(tagged) {
             unsafe {
                 if let Some((modifiers, code)) = hotkey(key)
                     && let Err(e) = RegisterHotKey(Some(self.window), id as i32, HOT_KEY_MODIFIERS(modifiers) | MOD_NOREPEAT, code)
@@ -185,9 +187,12 @@ impl App {
 
     fn command(&mut self, command: usize) -> isize {
         match command {
-            SAVE => {
+            SAVE | TAG_BASE.. => {
+                let prefix = if command == SAVE { "Replay".to_owned() }
+                    else if let Some(tag) = self.config.tags.get(command - TAG_BASE) { tag.prefix() }
+                    else { return 0 };
                 let recorder = self.recorder.lock().unwrap().clone();
-                let saving = recorder.save_replay(self.clip_path("Replay"));
+                let saving = recorder.save_replay(self.clip_path(&prefix));
                 report(Some(self.config.replay_sound.clone()), move || recorder.finish(saving?));
             }
             RECORD => match self.recording.take() {
@@ -220,6 +225,7 @@ impl App {
                 if !same && self.recording.is_some() {
                     self.command(RECORD);
                 }
+                self.release_keys(); // release removed rows while their IDs are still known
                 self.config = new;
                 self.apply();
                 if !same {

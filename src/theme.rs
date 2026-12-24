@@ -108,6 +108,19 @@ pub fn line(ui: &Ui, at: egui::Pos2, value: &str, color: Color32, width: f32) ->
     end
 }
 
+/// A name on its own colour, with ink that stays readable on any of them. Returns where it ends.
+pub fn chip(ui: &Ui, at: egui::Pos2, value: &str, [r, g, b]: [u8; 3], width: f32) -> f32 {
+    if width < 24.0 {
+        return at.x;
+    }
+    let light = 299 * r as u32 + 587 * g as u32 + 114 * b as u32 > 128_000;
+    let back = ui.painter().add(egui::Shape::Noop);
+    let end = line(ui, at + vec2(4.0, 0.0), value, if light { Color32::BLACK } else { Color32::WHITE }, width - 8.0) + 4.0;
+    let rect = Rect::from_min_max(at - vec2(0.0, 8.0), pos2(end, at.y + 8.0));
+    ui.painter().set(back, egui::Shape::rect_filled(rect, 0.0, Color32::from_rgb(r, g, b)));
+    end
+}
+
 /// A hairline box with its title, and a note on the right, set into the top edge.
 pub fn pane(ui: &Ui, rect: Rect, title: &str, note: &str) {
     let p = ui.painter();

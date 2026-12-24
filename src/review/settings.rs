@@ -1,7 +1,8 @@
 //! The settings page.
 
 use super::App;
-use crate::config::{MODIFIERS, hotkey, hotkey_name};
+use crate::config::{MODIFIERS, hotkey_name};
+use crate::tags::{LIMIT, Tag};
 use crate::theme::{self, AMBER, INK, INK2, INK3, button};
 use crate::{audio, background, share, video};
 use anyhow::Result;
@@ -90,13 +91,39 @@ fn pick_path(ctx: &egui::Context, from: PathBuf, sound: bool) -> mpsc::Receiver<
 
 /// Waits for the keys of a new shortcut.
 pub(super) struct KeyRecorder {
-    /// Which of the three shortcuts.
+    /// Which of [`crate::config::Config::keys`].
     index: usize,
     /// False until the key that started this is up again.
     ready: bool,
     held: u32,
     refused: bool,
     released: f64,
+}
+
+/// The button that shows a shortcut and records a new one.
+fn key_button(ui: &mut Ui, recorder: &mut Option<KeyRecorder>, index: usize, title: &str, key: &str) {
+    let active = recorder.as_ref().filter(|r| r.index == index);
+    let label = match active {
+        Some(r) if r.held != 0 => MODIFIERS.iter().filter(|m| r.held & m.1 != 0).map(|m| format!("{}+", m.0)).collect(),
+        Some(_) => "press the new keys".into(),
+        None if key.is_empty() => "set keys".into(),
+        None => key.to_owned(),
+    };
+    let now = if key.is_empty() { "not set" } else { key };
+    if button(ui, "", &label, &format!("Change the keys for {title}, now {now}"), active.is_some()).clicked() {
+        pressed_keys(); // forgets what was typed before
+        *recorder = Some(KeyRecorder { index, ready: false, held: 0, refused: false, released: f64::MIN });
+    }
+}
+
+/// What the row of a shortcut says beside it.
+fn key_note(recorder: &Option<KeyRecorder>, index: usize, used_twice: bool) -> &'static str {
+    match recorder.as_ref().filter(|r| r.index == index) {
+        Some(r) if r.refused => "that key needs alt, ctrl or win with it",
+        Some(_) => "esc cancels",
+        None if used_twice => "used twice",
+        None => "",
+    }
 }
 
 /// Every key that is down, or was pressed since the last call, except modifiers.
@@ -137,7 +164,9 @@ impl App {
         match hotkey_name(r.held, code) {
             _ if code == ESCAPE && r.held == 0 => self.key_recorder = None,
             Some(name) => {
-                *[&mut self.draft.save_key, &mut self.draft.record_key, &mut self.draft.open_key][r.index] = name;
+                if let Some(key) = self.draft.key_mut(r.index) {
+                    *key = name;
+                }
                 self.key_recorder = None;
             }
             None => r.refused = true,
@@ -262,26 +291,40 @@ impl App {
         section(ui, "shortcuts", |ui| {
             let keys = [("Save replay", &d.save_key), ("Start or stop recording", &d.record_key), ("Open this window", &d.open_key)];
             for (index, (title, key)) in keys.into_iter().enumerate() {
-                let recorder = self.key_recorder.as_ref().filter(|r| r.index == index);
-                let note = match recorder {
-                    Some(r) if r.refused => "that key needs alt, ctrl or win with it",
-                    Some(_) => "esc cancels",
-                    None if keys.iter().filter(|k| hotkey(k.1) == hotkey(key)).count() > 1 => "used twice",
-                    None => "",
-                };
-                let label = match recorder {
-                    Some(r) if r.held != 0 => MODIFIERS.iter().filter(|m| r.held & m.1 != 0).map(|m| format!("{}+", m.0)).collect(),
-                    Some(_) => "press the new keys".into(),
-                    None => key.clone(),
-                };
-                let active = recorder.is_some();
-                row(ui, title, note, |ui, _| {
-                    if button(ui, "", &label, &format!("Change the keys for {title}, now {key}"), active).clicked() {
-                        pressed_keys(); // forgets what was typed before
-                        self.key_recorder = Some(KeyRecorder { index, ready: false, held: 0, refused: false, released: f64::MIN });
-                    }
-                });
+                let note = key_note(&self.key_recorder, index, d.used_twice(key));
+                row(ui, title, note, |ui, _| key_button(ui, &mut self.key_recorder, index, title, key));
             }
+        });
+        section(ui, "tagged replays", |ui| {
+            let mut removed = None;
+            for i in 0..d.tags.len() {
+                let index = 3 + i;
+                let note = key_note(&self.key_recorder, index, d.used_twice(&d.tags[i].key));
+                let tag = &mut d.tags[i];
+                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+                let area = rect.with_max_x(rect.left() + 172.0);
+                let mut side = ui.new_child(UiBuilder::new().id_salt(("tag", i)).max_rect(area).layout(Layout::left_to_right(Align::Center)));
+                side.spacing_mut().interact_size = vec2(20.0, 16.0);
+                side.color_edit_button_srgb(&mut tag.color).on_hover_text("colour");
+                let name = egui::TextEdit::singleline(&mut tag.label).hint_text("name, like audio").char_limit(32);
+                side.add(name.desired_width(124.0).margin(vec2(6.0, 2.0)));
+                let area = rect.with_min_x(rect.right() - FIELD);
+                theme::line(ui, pos2(rect.left() + 180.0, rect.center().y), note, INK3, area.left() - rect.left() - 190.0);
+                let mut side = ui.new_child(UiBuilder::new().id_salt(("tag keys", i)).max_rect(area).layout(Layout::right_to_left(Align::Center)));
+                if button(&mut side, "", "remove", &format!("Remove the tag {}", tag.label), false).clicked() {
+                    removed = Some(i);
+                }
+                key_button(&mut side, &mut self.key_recorder, index, &tag.label, &tag.key);
+            }
+            if let Some(i) = removed {
+                d.tags.remove(i);
+                self.key_recorder = None;
+            }
+            row(ui, "New tag", "keys that save the replay with a name and colour", |ui, _| {
+                if ui.add_enabled_ui(d.tags.len() < LIMIT, |ui| button(ui, "", "add", "Add a tag", false)).inner.clicked() {
+                    d.tags.push(Tag::new(&d.tags));
+                }
+            });
         });
         section(ui, "sound", |ui| {
             let lanes = [
@@ -332,17 +375,17 @@ impl App {
 
     fn save_bar(&mut self, ui: &mut Ui) {
         let d = &self.draft;
-        let keys = [&d.save_key, &d.record_key, &d.open_key].map(|k| hotkey(k));
         let address = d.fireshare.trim();
-        let valid = (address.starts_with("https://") || (address.is_empty() && self.token.trim().is_empty())) && keys[0] != keys[1] && keys[1] != keys[2] && keys[0] != keys[2];
+        let sharing = address.starts_with("https://") || (address.is_empty() && self.token.trim().is_empty());
+        let problem = if sharing { d.shortcut_problem() } else { Some("fix the Fireshare address above first") };
         let restarts = !d.same_capture(&self.config);
-        let save = ui.add_enabled_ui(valid, |ui| button(ui, "", "save", "Save changes", true)).inner.clicked();
+        let save = ui.add_enabled_ui(problem.is_none(), |ui| button(ui, "", "save", "Save changes", true)).inner.clicked();
         if button(ui, "", "discard", "Discard changes", false).clicked() {
             self.draft = self.config.clone();
             self.token.clear();
         }
-        let (color, note) = match (valid, restarts) {
-            (false, _) => (AMBER, "fix the unusable setting above first"),
+        let (color, note) = match (problem, restarts) {
+            (Some(problem), _) => (AMBER, problem),
             (_, true) => (INK2, "saving restarts the recorder and clears the current replay"),
             _ => (INK3, ""),
         };

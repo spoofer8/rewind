@@ -17,6 +17,7 @@ pub struct Config {
     pub save_key: String,
     pub record_key: String,
     pub open_key: String,
+    pub tags: Vec<crate::tags::Tag>,
     pub autostart: bool,
     pub fireshare: String,
     /// How much shows through the clip window, in percent.
@@ -44,6 +45,7 @@ impl Default for Config {
             save_key: "Alt+F10".into(),
             record_key: "Alt+F9".into(),
             open_key: "Alt+Z".into(),
+            tags: Vec::new(),
             autostart: true,
             fireshare: String::new(),
             translucency: 25,
@@ -78,6 +80,7 @@ impl Config {
                 c.audio[i] = v.into();
             }
             match key {
+                "tag" if c.tags.len() < crate::tags::LIMIT => c.tags.extend(crate::tags::Tag::decode(v)),
                 "folder" if Path::new(v).is_absolute() => c.folder = v.into(),
                 "monitor" => c.monitor = v.into(),
                 "seconds" => c.seconds = number(c.seconds, 5, 1200),
@@ -97,13 +100,14 @@ impl Config {
     }
 
     fn to_text(&self) -> String {
-        let Self { folder, monitor, seconds, fps, mbps, audio, save_key, record_key, open_key, autostart, fireshare, translucency, replay_sound } = self;
+        let Self { folder, monitor, seconds, fps, mbps, audio, save_key, record_key, open_key, autostart, fireshare, translucency, replay_sound, tags } = self;
+        let tags: String = tags.iter().map(|t| format!("tag = {}\n", t.encode())).collect();
         let sound = replay_sound.as_deref().unwrap_or(Path::new("")).display();
         let audio: String = AUDIO.iter().zip(audio).map(|(key, device)| format!("{key} = {device}\n")).collect();
         format!(
             "folder = {}\nmonitor = {monitor}\nseconds = {seconds}\nfps = {fps}\nmbps = {mbps}\nsave_key = {save_key}\n\
              record_key = {record_key}\nopen_key = {open_key}\nautostart = {autostart}\nfireshare = {fireshare}\n\
-             translucency = {translucency}\nreplay_sound = {sound}\n{audio}",
+             translucency = {translucency}\nreplay_sound = {sound}\n{audio}{tags}",
             folder.display()
         )
     }
@@ -225,6 +229,14 @@ mod tests {
         assert_eq!(Config::parse(&custom.to_text()).replay_sound, custom.replay_sound);
         assert!(old.same_capture(&custom));
         assert!(!is_wave_path(&Path::new(path).with_extension("exe")));
+    }
+
+    #[test]
+    fn tagged_settings_round_trip() {
+        let c = Config::parse(r#"tag = ["音 = Audio","Alt+F8",[12,23,34]]"#);
+        assert_eq!(c.tags.len(), 1);
+        assert_eq!(Config::parse(&c.to_text()), c);
+        assert!(Config::parse("").tags.is_empty());
     }
 
     #[test]

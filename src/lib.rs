@@ -5,6 +5,7 @@ pub mod audio;
 #[cfg(windows)]
 pub mod background;
 pub mod config;
+pub mod tags;
 pub mod export;
 pub mod media;
 pub mod mp4;

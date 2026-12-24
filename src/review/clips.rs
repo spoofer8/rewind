@@ -3,6 +3,7 @@
 use super::timeline::{GAP, RULER};
 use super::{App, Output, size_text, time_text};
 use crate::media::{self, THUMB};
+use crate::tags;
 use crate::theme::{self, ACCENT, INK, INK2, INK3, button, text};
 use eframe::egui::epaint::RectShape;
 use eframe::egui::{self, Align, Align2, Color32, Layout, Rect, Role, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2};
@@ -28,7 +29,7 @@ impl App {
             for c in &self.clips[rows] {
                 let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
                 let selected = self.open.as_ref().is_some_and(|o| o.path == c.path);
-                r.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, &c.name));
+                r.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, format!("{} {}", c.title, tags::plain(&c.kind))));
                 theme::highlight(ui, &r, selected);
                 let at = |x: f32| pos2(rect.left() + x, rect.center().y);
                 if selected {
@@ -40,8 +41,13 @@ impl App {
                 if c.kind.is_empty() {
                     theme::line(ui, at(18.0), &c.title, ink, room);
                 } else {
-                    let end = theme::line(ui, at(18.0), &c.title, ink, room) - rect.left() + 10.0;
-                    theme::line(ui, at(end), &c.kind.to_lowercase(), INK2, room + 18.0 - end);
+                    let mut end = theme::line(ui, at(18.0), &c.title, ink, room) - rect.left() + 10.0;
+                    let mut kind = &*c.kind;
+                    if let Some((label, color, rest)) = tags::badge(kind) {
+                        end = theme::chip(ui, at(end), label, color, room + 18.0 - end) - rect.left() + 6.0;
+                        kind = rest;
+                    }
+                    theme::line(ui, at(end), &kind.to_lowercase(), INK2, room + 18.0 - end);
                 }
                 theme::focus_ring(ui, &r);
                 if r.clicked() {
@@ -78,6 +84,13 @@ impl App {
             return;
         };
         theme::pane(ui, area, &o.title, &o.facts);
+        let name = o.path.file_stem().unwrap_or_default().to_string_lossy();
+        if let Some((_, kind)) = media::describe(&name)
+            && let Some((label, color, _)) = tags::badge(&kind)
+        {
+            // Exactly over the label that starts the title.
+            theme::chip(ui, area.left_top() + vec2(10.0, 0.0), label, color, area.width() / 2.0);
+        }
         let inner = Rect::from_min_max(area.min + vec2(10.0, 12.0), area.max - vec2(10.0, 6.0));
 
         let lanes = o.tracks.iter().filter(|t| !t.hidden).count().max(1) as f32;

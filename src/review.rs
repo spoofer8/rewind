@@ -56,7 +56,6 @@ fn beside(name: &str) -> PathBuf {
 
 struct Clip {
     path: PathBuf,
-    name: String,
     title: String,
     kind: String,
     size: u64,
@@ -191,9 +190,8 @@ impl App {
                 let (path, info) = (f.path(), f.metadata().ok()?);
                 let kind = path.extension()?.to_str()?.to_lowercase();
                 let name = path.file_stem()?.to_string_lossy().into_owned();
-                let (title, about) = media::describe(&name).unwrap_or((name.clone(), String::new()));
+                let (title, about) = media::describe(&name).unwrap_or_else(|| (name.clone(), String::new()));
                 (info.is_file() && matches!(&*kind, "mp4" | "mkv" | "mov" | "webm" | "m4v") && !path.to_str()?.ends_with(".part.mp4")).then(|| Clip {
-                    name,
                     title,
                     kind: about,
                     size: info.len(),
@@ -215,7 +213,7 @@ impl App {
         self.message = p.load(&path).err().map(|e| format!("Could not open the clip: {e:#}")).unwrap_or_default();
         let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let title = match media::describe(&name) {
-            Some((when, kind)) if !kind.is_empty() => format!("{kind}, {when}"),
+            Some((when, kind)) if !kind.is_empty() => format!("{}, {when}", crate::tags::plain(&kind)),
             _ => name,
         };
         self.open = Some(Open {
@@ -377,7 +375,7 @@ impl App {
                 if !share {
                     return Ok(Output::File(out));
                 }
-                let link = share::upload(&base, &token, &out, &title, &cancel, |p| report("Uploading", p));
+                let link = share::upload(&base, &token, &out, &crate::tags::plain(&title), &cancel, |p| report("Uploading", p));
                 let _ = fs::remove_file(&out);
                 link.map(Output::Link)
             });
