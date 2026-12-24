@@ -6,7 +6,7 @@ use crate::export::{self, Edit};
 use crate::player::Player;
 use crate::share;
 use crate::theme;
-use crate::{audio, media};
+use crate::{audio, tags};
 use anyhow::{Context, Result, anyhow};
 use eframe::egui::{self, Align, Key, Layout, Ui, ViewportCommand};
 use eframe::glow::{self, HasContext};
@@ -19,6 +19,7 @@ use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::core::{PCWSTR, w};
 
 mod clips;
+mod files;
 mod settings;
 mod timeline;
 mod window;
@@ -56,8 +57,7 @@ fn beside(name: &str) -> PathBuf {
 
 struct Clip {
     path: PathBuf,
-    title: String,
-    kind: String,
+    name: tags::Name,
     size: u64,
     modified: SystemTime,
 }
@@ -115,6 +115,9 @@ struct App {
     monitors: Vec<(String, String)>,
     devices: Vec<audio::Device>,
     clips: Vec<Clip>,
+    renaming: Option<files::Rename>,
+    /// Messages from calls to Windows on other threads.
+    said: (mpsc::Sender<String>, mpsc::Receiver<String>),
     player: Option<Player>,
     track_states: std::collections::BTreeMap<String, bool>,
     gl: Arc<glow::Context>,
@@ -161,6 +164,8 @@ impl App {
             monitors: Vec::new(),
             devices: Vec::new(),
             clips: Vec::new(),
+            renaming: None,
+            said: mpsc::channel(),
             player,
             track_states: window::load_track_states(),
             gl,
@@ -189,11 +194,8 @@ impl App {
             .filter_map(|f| {
                 let (path, info) = (f.path(), f.metadata().ok()?);
                 let kind = path.extension()?.to_str()?.to_lowercase();
-                let name = path.file_stem()?.to_string_lossy().into_owned();
-                let (title, about) = media::describe(&name).unwrap_or_else(|| (name.clone(), String::new()));
                 (info.is_file() && matches!(&*kind, "mp4" | "mkv" | "mov" | "webm" | "m4v") && !path.to_str()?.ends_with(".part.mp4")).then(|| Clip {
-                    title,
-                    kind: about,
+                    name: tags::Name::read(&path.file_stem().unwrap_or_default().to_string_lossy()),
                     size: info.len(),
                     modified: info.modified().unwrap_or(SystemTime::UNIX_EPOCH),
                     path,
@@ -211,11 +213,7 @@ impl App {
         let _ = p.set("ab-loop-a", "no");
         let _ = p.set("ab-loop-b", "no");
         self.message = p.load(&path).err().map(|e| format!("Could not open the clip: {e:#}")).unwrap_or_default();
-        let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let title = match media::describe(&name) {
-            Some((when, kind)) if !kind.is_empty() => format!("{}, {when}", crate::tags::plain(&kind)),
-            _ => name,
-        };
+        let title = tags::Name::read(&path.file_stem().unwrap_or_default().to_string_lossy()).heading();
         self.open = Some(Open {
             path,
             title,
@@ -375,7 +373,7 @@ impl App {
                 if !share {
                     return Ok(Output::File(out));
                 }
-                let link = share::upload(&base, &token, &out, &crate::tags::plain(&title), &cancel, |p| report("Uploading", p));
+                let link = share::upload(&base, &token, &out, &tags::plain(&title), &cancel, |p| report("Uploading", p));
                 let _ = fs::remove_file(&out);
                 link.map(Output::Link)
             });
@@ -441,6 +439,10 @@ impl eframe::App for App {
             p.update();
         }
         self.on_loaded(&ctx);
+        if let Ok(message) = self.said.1.try_recv() {
+            self.message = message;
+            self.scan();
+        }
         self.keys(&ctx);
         let (time, focused) = ctx.input(|i| (i.time, i.focused));
         if focused {

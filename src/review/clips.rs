@@ -1,12 +1,12 @@
 //! The clips page: the list, the player with its controls, and fullscreen.
 
 use super::timeline::{GAP, RULER};
-use super::{App, Output, size_text, time_text};
+use super::{App, Output, files, size_text, time_text};
 use crate::media::{self, THUMB};
 use crate::tags;
 use crate::theme::{self, ACCENT, INK, INK2, INK3, button, text};
 use eframe::egui::epaint::RectShape;
-use eframe::egui::{self, Align, Align2, Color32, Layout, Rect, Role, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2};
+use eframe::egui::{self, Align, Align2, Color32, Id, Key, Layout, Rect, Role, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 use eframe::glow::{self, HasContext};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -18,19 +18,44 @@ use std::time::Duration;
 const ROW: f32 = 20.0;
 const ALL: Rect = Rect { min: pos2(0.0, 0.0), max: pos2(1.0, 1.0) };
 
+/// The name of a clip as a text field in its row. Returns the key that ended it, or Tab if it just lost the focus.
+fn name_field(ui: &mut Ui, rect: Rect, id: Id, edit: &mut files::Rename) -> Option<Key> {
+    let mut row = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(vec2(12.0, 0.0))));
+    let field = egui::TextEdit::singleline(&mut edit.text).id(id).char_limit(120).desired_width(f32::INFINITY).margin(vec2(6.0, 2.0));
+    let mut field = field.show(&mut row);
+    let r = field.response.response;
+    r.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, "New name"));
+    if std::mem::take(&mut edit.fresh) {
+        let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(edit.text.chars().count()));
+        field.state.cursor.set_char_range(Some(all));
+        field.state.store(ui.ctx(), id);
+        r.request_focus();
+        return None;
+    }
+    r.lost_focus().then(|| [Key::Enter, Key::Escape].into_iter().find(|k| ui.input(|i| i.key_pressed(*k))).unwrap_or(Key::Tab))
+}
+
 impl App {
     pub(super) fn list(&mut self, ui: &mut Ui) {
         let area = ui.available_rect_before_wrap();
         theme::pane(ui, area, "clips", "");
         let mut ui = ui.new_child(UiBuilder::new().max_rect(area.shrink2(vec2(1.0, 10.0))));
         ui.spacing_mut().item_spacing.y = 0.0;
-        let mut picked = None;
+        let (mut picked, mut act, mut named) = (None, None, None);
         egui::ScrollArea::vertical().auto_shrink(false).show_rows(&mut ui, ROW, self.clips.len(), |ui, rows| {
             for c in &self.clips[rows] {
-                let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
+                // By file, so an open menu stays with its clip when a new one moves the rows.
+                let id = ui.scope_id().with(&c.path);
+                if let Some(edit) = self.renaming.as_mut().filter(|e| e.path == c.path) {
+                    named = name_field(ui, rect, id.with("name"), edit);
+                    continue;
+                }
+                let r = ui.interact(rect, id, Sense::click());
                 let selected = self.open.as_ref().is_some_and(|o| o.path == c.path);
-                r.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, format!("{} {}", c.title, tags::plain(&c.kind))));
-                theme::highlight(ui, &r, selected);
+                r.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, c.name.heading()));
+                let menu = r.context_menu_opened();
+                theme::highlight(ui, &r, selected || menu);
                 let at = |x: f32| pos2(rect.left() + x, rect.center().y);
                 if selected {
                     theme::line(ui, at(6.0), ">", ACCENT, 10.0);
@@ -38,20 +63,26 @@ impl App {
                 let size = ui.painter().text(rect.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, size_text(c.size), text(12.0), INK3);
                 let room = size.left() - rect.left() - 26.0;
                 let ink = if selected { ACCENT } else { INK };
-                if c.kind.is_empty() {
-                    theme::line(ui, at(18.0), &c.title, ink, room);
-                } else {
-                    let mut end = theme::line(ui, at(18.0), &c.title, ink, room) - rect.left() + 10.0;
-                    let mut kind = &*c.kind;
-                    if let Some((label, color, rest)) = tags::badge(kind) {
-                        end = theme::chip(ui, at(end), label, color, room + 18.0 - end) - rect.left() + 6.0;
-                        kind = rest;
-                    }
+                let mut kind = &*c.name.kind;
+                // A long name leaves room for the label.
+                let title = if c.name.badge.is_some() { room - 80.0 } else { room };
+                let mut end = theme::line(ui, at(18.0), &c.name.title, ink, title) - rect.left() + 10.0;
+                if let Some(tag) = &c.name.badge {
+                    end = theme::chip(ui, at(end), &tag.label, tag.color, room + 18.0 - end) - rect.left() + 6.0;
+                    kind = kind.strip_prefix("Replay").unwrap_or(kind).trim();
+                }
+                if !kind.is_empty() && room + 18.0 - end > 24.0 {
                     theme::line(ui, at(end), &kind.to_lowercase(), INK2, room + 18.0 - end);
                 }
                 theme::focus_ring(ui, &r);
                 if r.clicked() {
                     picked = Some(c.path.clone());
+                }
+                if let Some(chosen) = files::menu(&r, c.name.badge.as_ref(), &self.config.tags) {
+                    act = Some((c.path.clone(), chosen));
+                }
+                if menu {
+                    continue;
                 }
                 // Beside the list, so it does not cover the next names.
                 let mut preview = egui::Tooltip::for_enabled(&r);
@@ -62,7 +93,16 @@ impl App {
                 });
             }
         });
-        if let Some(path) = picked {
+        match named {
+            Some(Key::Escape) => self.renaming = None,
+            Some(key) => self.finish_rename(key == Key::Enter),
+            None => {}
+        }
+        if let Some((path, act)) = act {
+            self.act(ui.ctx(), path, act);
+        }
+        // A renamed clip has another path by now, so only one that is still there.
+        if let Some(path) = picked.filter(|p| p.exists()) {
             self.load(path);
         }
     }
@@ -84,12 +124,9 @@ impl App {
             return;
         };
         theme::pane(ui, area, &o.title, &o.facts);
-        let name = o.path.file_stem().unwrap_or_default().to_string_lossy();
-        if let Some((_, kind)) = media::describe(&name)
-            && let Some((label, color, _)) = tags::badge(&kind)
-        {
+        if let (_, Some(tag)) = tags::split(&o.path.file_stem().unwrap_or_default().to_string_lossy()) {
             // Exactly over the label that starts the title.
-            theme::chip(ui, area.left_top() + vec2(10.0, 0.0), label, color, area.width() / 2.0);
+            theme::chip(ui, area.left_top() + vec2(10.0, 0.0), &tag.label, tag.color, area.width() / 2.0);
         }
         let inner = Rect::from_min_max(area.min + vec2(10.0, 12.0), area.max - vec2(10.0, 6.0));
 
@@ -299,6 +336,14 @@ impl Thumbs {
             }
         });
         Self { made, asked }
+    }
+
+    /// Keeps the preview of a renamed clip.
+    pub(super) fn moved(&self, from: &Path, to: &Path) {
+        let mut made = self.made.lock().unwrap();
+        if let Some(texture) = made.remove(from).flatten() {
+            made.insert(to.to_owned(), Some(texture));
+        }
     }
 
     fn get(&self, path: &Path) -> Option<egui::TextureId> {

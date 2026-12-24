@@ -10,12 +10,31 @@ pub struct Tag {
     pub color: [u8; 3],
 }
 
+/// The label and colour in a clip's name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Badge {
+    pub label: String,
+    pub color: [u8; 3],
+}
+
+/// Characters Windows does not allow in a file's name.
+fn unusable(name: &str) -> bool {
+    name.contains(['<', '>', ':', '"', '/', '\\', '|', '?', '*']) || name.chars().any(char::is_control)
+}
+
 fn valid_label(name: &str) -> bool {
-    !name.is_empty()
-        && name == name.trim()
-        && name.chars().count() <= 32
-        && !name.contains(['<', '>', ':', '"', '/', '\\', '|', '?', '*', '[', ']'])
-        && !name.chars().any(char::is_control)
+    !name.is_empty() && name == name.trim() && name.chars().count() <= 32 && !name.contains(['[', ']']) && !unusable(name)
+}
+
+/// Why a clip cannot have this name.
+pub fn name_problem(name: &str) -> Option<&'static str> {
+    match name {
+        "" => Some("Type a name"),
+        _ if unusable(name) => Some("A name cannot have any of these: \\ / : * ? \" < > |"),
+        // The recorder's own unfinished files, which the list hides.
+        _ if name.ends_with(".part") => Some("A name cannot end with .part"),
+        _ => None,
+    }
 }
 
 impl Tag {
@@ -53,29 +72,73 @@ impl Tag {
         Some(Self { label, key, color })
     }
 
+    pub fn badge(&self) -> Badge {
+        Badge { label: self.label.clone(), color: self.color }
+    }
+
     pub fn prefix(&self) -> String {
-        let [r, g, b] = self.color;
-        format!("Replay [{} #{r:02X}{g:02X}{b:02X}]", self.label)
+        join("Replay", Some(&self.badge()))
     }
 }
 
-/// `kind` is what media::describe returns after removing the timestamp.
-pub fn badge(kind: &str) -> Option<(&str, [u8; 3], &str)> {
-    let (body, suffix) = kind.strip_prefix("Replay [")?.split_once(']')?;
-    let (label, hex) = body.rsplit_once(" #")?;
-    if !valid_label(label) || hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let [_, r, g, b] = u32::from_str_radix(hex, 16).ok()?.to_be_bytes();
-    Some((label, [r, g, b], suffix.trim()))
+/// Takes the badge out of a clip's name: "Replay [Audio #60CEEC] cut" becomes "Replay cut" and the badge.
+pub fn split(name: &str) -> (String, Option<Badge>) {
+    let badge = |(at, _): (usize, &str)| {
+        let (body, after) = name[at + 1..].split_once(']')?;
+        let (label, hex) = body.rsplit_once(" #")?;
+        if !valid_label(label) || hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let [_, r, g, b] = u32::from_str_radix(hex, 16).ok()?.to_be_bytes();
+        let rest = [name[..at].trim(), after.trim()].join(" ");
+        Some((rest.trim().to_owned(), Some(Badge { label: label.into(), color: [r, g, b] })))
+    };
+    name.match_indices('[').find_map(badge).unwrap_or_else(|| (name.into(), None))
 }
 
-/// The kind as people read it: "Replay [Audio #60CEEC] cut" becomes "Audio replay cut".
-pub fn plain(kind: &str) -> String {
-    match badge(kind) {
-        Some((label, _, "")) => format!("{label} replay"),
-        Some((label, _, rest)) => format!("{label} replay {rest}"),
-        None => kind.into(),
+/// The opposite of [`split`].
+pub fn join(name: &str, badge: Option<&Badge>) -> String {
+    let Some(Badge { label, color: [r, g, b] }) = badge else { return name.into() };
+    let badge = format!("[{label} #{r:02X}{g:02X}{b:02X}]");
+    match name.strip_prefix("Replay") {
+        Some(rest) if rest.is_empty() || rest.starts_with(' ') => format!("Replay {badge}{rest}"),
+        _ => format!("{name} {badge}"),
+    }
+}
+
+/// A name without the colour code, for sharing. Only a replay without its own name needs the label.
+pub fn plain(name: &str) -> String {
+    match split(name) {
+        (name, Some(badge)) if name.starts_with("Replay") => format!("{} r{}", badge.label, &name[1..]),
+        (name, _) => name,
+    }
+}
+
+/// A clip's file name as the window shows it.
+pub struct Name {
+    /// The date, or the name if it has none.
+    pub title: String,
+    /// What is around the date, like "Replay cut".
+    pub kind: String,
+    pub badge: Option<Badge>,
+}
+
+impl Name {
+    pub fn read(name: &str) -> Self {
+        let (name, badge) = split(name);
+        let (title, kind) = crate::media::describe(&name).unwrap_or((name, String::new()));
+        Self { title, kind, badge }
+    }
+
+    /// Everything in one line. A label comes first, so the window can colour it.
+    pub fn heading(&self) -> String {
+        let label = self.badge.as_ref().map_or("", |b| &b.label);
+        match (label, &*self.kind) {
+            ("", "") => self.title.clone(),
+            ("", kind) => format!("{kind}, {}", self.title),
+            (label, "") => format!("{label} {}", self.title),
+            (label, kind) => format!("{label} {}, {}", kind.to_lowercase(), self.title),
+        }
     }
 }
 
@@ -149,11 +212,10 @@ mod tests {
             .collect::<Vec<_>>();
         assert_ne!(names[0], names[1]);
         let first = c.tags.remove(0);
-        let (_, kind) = crate::media::describe(&format!("{} cut", names[0])).unwrap();
-        assert_eq!(badge(&kind), Some(("Audio", first.color, "cut")));
-        assert_eq!(plain(&kind), "Audio replay cut");
-        assert_eq!(plain("Replay cut"), "Replay cut");
-        assert!(badge("Replay").is_none());
+        let name = Name::read(&format!("{} cut", names[0]));
+        assert_eq!(name.badge, Some(first.badge()));
+        assert_eq!((&*name.title, &*name.kind), ("23 Dec 2026, 22:01", "Replay cut"));
+        assert_eq!(name.heading(), "Audio replay cut, 23 Dec 2026, 22:01");
         c.tags[0].key = "alt + f10".into();
         assert!(c.shortcut_problem().is_some());
         c.tags[0].key = "F7".into();
@@ -161,5 +223,26 @@ mod tests {
         c.tags.push(first);
         assert!(c.shortcut_problem().is_some());
         assert!(Tag::decode(r#"["../escape","F6",[1,2,3]]"#).is_none());
+    }
+
+    #[test]
+    fn renamed_clips_keep_their_tag() {
+        let audio = Badge { label: "Audio".into(), color: [96, 206, 236] };
+        for name in ["Replay", "Replay 2026-12-23 22-01-01 cut", "Recording 2026-12-23 22-01-01", "Replays of a win", "[clan] ace é"] {
+            let tagged = join(name, Some(&audio));
+            assert_eq!(split(&tagged), (name.to_owned(), Some(audio.clone())));
+            assert_eq!(join(name, None), name);
+            assert_eq!(split(name), (name.to_owned(), None));
+        }
+        assert_eq!(join("Replay 2026-12-23 22-01-01", Some(&audio)), "Replay [Audio #60CEEC] 2026-12-23 22-01-01");
+        assert_eq!(Name::read("ace [Audio #60CEEC]").heading(), "Audio ace");
+        assert_eq!(Name::read("ace").heading(), "ace");
+        assert_eq!(plain("ace [Audio #60CEEC]"), "ace");
+        assert_eq!(plain("Replay [Audio #60CEEC] cut"), "Audio replay cut");
+        assert_eq!(plain("Replay cut"), "Replay cut");
+        for bad in ["", "a/b", r"..\\a", "a:b", "what?", "tab\t", "x.part"] {
+            assert!(name_problem(bad).is_some(), "{bad}");
+        }
+        assert!(name_problem("1v5 ace. [clan] é").is_none());
     }
 }
