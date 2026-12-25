@@ -151,24 +151,27 @@ pub fn run(
             let mut last: Option<Direct3D11CaptureFrame> = None;
             let mut deadline = std::time::Instant::now() + Duration::from_secs(1);
             let (mut last_slot, mut last_key) = (0, 0);
+            let (mut checked, mut failed) = (std::time::Instant::now(), None);
             while !stop.load(Relaxed) && !output.is_finished() {
-                if follow && focus::DIRTY.load(Relaxed) && focus::DIRTY.swap(false, std::sync::atomic::Ordering::Acquire)
-                    && let Some(next) = focus::current().filter(|m| *m != active)
-                {
-                    let switch = |target| -> Result<_> {
-                        let item: GraphicsCaptureItem = unsafe { interop.CreateForMonitor(target)? };
+                if follow && focus::due(&mut checked) && let Some(next) = focus::current().filter(|m| *m != active) {
+                    let switch = || -> Result<_> {
+                        let item: GraphicsCaptureItem = unsafe { interop.CreateForMonitor(next)? };
                         let size = item.Size()?;
-                        let converter = Converter::new(&gpu, size, width, height)?;
-                        Ok((target, size, converter, start(&item, size)?))
+                        Ok((size, Converter::new(&gpu, size, width, height)?, start(&item, size)?))
                     };
-                    if let Some(frame) = last.take() { frame.Close()?; }
-                    session.Close().context("Closing display session")?;
-                    pool.Close().context("Closing display frame pool")?;
-                    (active, size, converter, (pool, session)) = switch(next).or_else(|e| {
-                        crate::background::log(&format!("Display switch failed: {e:#}"));
-                        switch(active)
-                    })?;
-                    last_key = 0;
+                    match switch() {
+                        Ok((new_size, new_converter, new)) => {
+                            if let Some(frame) = last.take() { frame.Close()?; }
+                            let _ = session.Close();
+                            let _ = pool.Close();
+                            (active, size, converter, (pool, session)) = (next, new_size, new_converter, new);
+                            (last_key, failed) = (0, None);
+                        }
+                        // The old display goes on, and the next look tries again.
+                        Err(e) => if failed.replace(next) != Some(next) {
+                            crate::background::log(&format!("Display switch failed: {e:#}"));
+                        },
+                    }
                 }
                 // A still screen sends no frames, so repeat the last one each second to keep time moving.
                 let time = match focus::receive(&frames, &pool, &mut last, &mut deadline)? {

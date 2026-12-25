@@ -26,9 +26,16 @@ pub(super) fn current() -> Option<HMONITOR> {
         }
         let mut class = [0u16; 64];
         let n = GetClassNameW(w, &mut class);
+        // The taskbar, the desktop, and what is on screen while Alt+Tab is held: Windows 11 uses the Xaml one, Windows 10 the last.
         if matches!(
             super::wide(&class[..n as usize]).as_str(),
-            "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "WorkerW" | "MultitaskingViewFrame"
+            "Shell_TrayWnd"
+                | "Shell_SecondaryTrayWnd"
+                | "TopLevelWindowForOverflowXamlIsland"
+                | "WorkerW"
+                | "ForegroundStaging"
+                | "XamlExplorerHostIslandWindow"
+                | "MultitaskingViewFrame"
         ) {
             return None;
         }
@@ -117,6 +124,22 @@ unsafe extern "system" fn settled(_: HWND, _: u32, timer: usize, _: u32) {
 pub(super) static DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 use std::time::{Duration, Instant};
+
+/// Whether to look at the focused window now.
+pub(super) fn due(checked: &mut Instant) -> bool {
+    look(DIRTY.swap(false, std::sync::atomic::Ordering::Acquire), checked, Instant::now())
+}
+
+/// Looks after an event, and twice a second besides. A game that is still being restored counts as
+/// minimized when its event is handled, and nothing is sent once it is ready.
+fn look(told: bool, checked: &mut Instant, now: Instant) -> bool {
+    let due = told || now.saturating_duration_since(*checked) >= Duration::from_millis(500);
+    if due {
+        *checked = now;
+    }
+    due
+}
+
 use windows::Graphics::Capture::{Direct3D11CaptureFrame, Direct3D11CaptureFramePool};
 
 // A focus notification must neither encode a duplicate nor postpone an idle repeat.
@@ -166,4 +189,20 @@ fn notifications_neither_add_nor_starve_idle_frames() {
         .filter(|tick| repeat_due(&mut deadline, start + Duration::from_millis(tick * 100)))
         .collect();
     assert_eq!(frames, [10, 20, 30]);
+}
+
+#[test]
+fn a_game_that_restores_slowly_is_found() {
+    let start = Instant::now();
+    let (mut checked, mut recorded, mut looks) = (start, "desktop", 0);
+    for ms in (0..3000).step_by(16) {
+        // Its only event comes at 1008 ms, while it cannot be recorded before 1400 ms.
+        let focused = (ms >= 1400).then_some("game");
+        if look(ms == 1008, &mut checked, start + Duration::from_millis(ms)) {
+            looks += 1;
+            recorded = focused.unwrap_or(recorded);
+        }
+        assert!(ms < 1400 + 520 || recorded == "game", "{ms}");
+    }
+    assert!(looks <= 7, "{looks}");
 }
