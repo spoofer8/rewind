@@ -1,16 +1,15 @@
 //! The clips page: the list, the player with its controls, and fullscreen.
 
 use super::timeline::{GAP, RULER};
-use super::{App, Output, files, size_text, time_text};
+use super::{App, files, size_text, time_text};
 use crate::media::{self, THUMB};
 use crate::tags;
 use crate::theme::{self, ACCENT, INK, INK2, INK3, button, text};
 use eframe::egui::epaint::RectShape;
-use eframe::egui::{self, Align, Align2, Color32, Id, Key, Layout, Rect, Role, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2};
+use eframe::egui::{self, Align, Align2, Color32, Id, Key, Layout, Rect, Role, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 use eframe::glow::{self, HasContext};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
@@ -38,7 +37,10 @@ fn name_field(ui: &mut Ui, rect: Rect, id: Id, edit: &mut files::Rename) -> Opti
 impl App {
     pub(super) fn list(&mut self, ui: &mut Ui) {
         let area = ui.available_rect_before_wrap();
-        theme::pane(ui, area, "clips", "");
+        let edge = Rect::from_min_max(area.right_top() + vec2(-252.0, -10.0), area.right_top() + vec2(-14.0, 10.0));
+        let mut bar = ui.new_child(UiBuilder::new().max_rect(edge).layout(Layout::right_to_left(Align::Center)));
+        self.selection_bar(&mut bar);
+        theme::pane_around(ui, area, "clips", bar.min_rect().width());
         let mut ui = ui.new_child(UiBuilder::new().max_rect(area.shrink2(vec2(1.0, 10.0))));
         ui.spacing_mut().item_spacing.y = 0.0;
         let (mut picked, mut act, mut named) = (None, None, None);
@@ -52,17 +54,22 @@ impl App {
                     continue;
                 }
                 let r = ui.interact(rect, id, Sense::click());
-                let selected = self.open.as_ref().is_some_and(|o| o.path == c.path);
+                let open = self.open.as_ref().is_some_and(|o| o.path == c.path);
+                let marked = self.marked.contains(&c.path);
+                let selected = marked || (open && self.marked.is_empty());
                 r.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, c.name.heading()));
                 let menu = r.context_menu_opened();
                 theme::highlight(ui, &r, selected || menu);
                 let at = |x: f32| pos2(rect.left() + x, rect.center().y);
-                if selected {
+                if marked {
+                    ui.painter().rect_filled(rect.with_max_x(rect.left() + 2.0), 0.0, ACCENT);
+                }
+                if open {
                     theme::line(ui, at(6.0), ">", ACCENT, 10.0);
                 }
                 let size = ui.painter().text(rect.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, size_text(c.size), text(12.0), INK3);
                 let room = size.left() - rect.left() - 26.0;
-                let ink = if selected { ACCENT } else { INK };
+                let ink = if open { ACCENT } else { INK };
                 let mut kind = &*c.name.kind;
                 // A long name leaves room for the label.
                 let title = if c.name.badge.is_some() { room - 80.0 } else { room };
@@ -76,9 +83,12 @@ impl App {
                 }
                 theme::focus_ring(ui, &r);
                 if r.clicked() {
-                    picked = Some(c.path.clone());
+                    picked = Some((c.path.clone(), ui.input(|i| i.modifiers)));
                 }
-                if let Some(chosen) = files::menu(&r, c.name.badge.as_ref(), &self.config.tags) {
+                if r.hovered() {
+                    self.hint = "ctrl or shift click selects several clips to share";
+                }
+                if let Some(chosen) = files::menu(&r, c.name.badge.as_ref(), &self.config.tags, if marked { self.marked.len() } else { 0 }) {
                     act = Some((c.path.clone(), chosen));
                 }
                 if menu {
@@ -101,9 +111,8 @@ impl App {
         if let Some((path, act)) = act {
             self.act(ui.ctx(), path, act);
         }
-        // A renamed clip has another path by now, so only one that is still there.
-        if let Some(path) = picked.filter(|p| p.exists()) {
-            self.load(path);
+        if let Some((path, keys)) = picked {
+            self.pick(path, keys);
         }
     }
 
@@ -265,42 +274,22 @@ impl App {
     }
 
     fn export_controls(&mut self, ui: &mut Ui, length: f64) {
-        let running = self.job.as_ref().map(|(job, ..)| {
-            let mut job = job.lock().unwrap();
-            (job.stage, job.progress, job.done.take())
-        });
-        match running {
-            Some((stage, progress, None)) => {
-                if button(ui, "", "cancel", "Cancel", false).clicked() {
-                    self.job.as_ref().unwrap().1.store(true, Relaxed);
-                }
-                let rect = ui.label(format!("{} {:>3.0}%", stage.to_lowercase(), progress * 100.0)).rect;
-                ui.painter().hline(rect.x_range(), rect.bottom() + 2.0, Stroke::new(1.0, INK3));
-                ui.painter().hline(rect.left()..=rect.left() + rect.width() * progress, rect.bottom() + 2.0, Stroke::new(1.0, ACCENT));
-                return;
-            }
-            Some((_, _, Some(done))) => {
-                self.job = None;
-                self.message = match done {
-                    Ok(Output::File(path)) => format!("Saved {}", path.file_name().unwrap_or_default().to_string_lossy()),
-                    Ok(Output::Link(link)) => {
-                        ui.ctx().copy_text(link.clone());
-                        format!("Link copied: {link}")
-                    }
-                    Err(e) => format!("Not finished. {e}"),
-                };
-                self.scan();
-            }
-            None => {}
+        if self.job.as_ref().is_some_and(|j| !j.listed) {
+            return self.progress(ui);
         }
+        ui.add_enabled_ui(self.job.is_none(), |ui| self.export_buttons(ui, length));
+    }
+
+    fn export_buttons(&mut self, ui: &mut Ui, length: f64) {
         let length = time_text(length);
         if button(ui, "", &format!("export {length}"), &format!("Export {length}"), true).on_hover_text("save the selection next to the original").clicked() {
-            self.export(ui.ctx(), false);
+            self.export(ui.ctx());
         }
         if !self.config.fireshare.trim().is_empty()
             && button(ui, "", "share", "Share", false).on_hover_text("upload to Fireshare and copy the link").clicked()
         {
-            self.export(ui.ctx(), true);
+            let open = self.open.iter().map(|o| o.path.clone()).collect();
+            self.share(ui.ctx(), open, false);
         }
     }
 

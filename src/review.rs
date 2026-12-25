@@ -2,24 +2,24 @@
 
 use crate::background;
 use crate::config::Config;
-use crate::export::{self, Edit};
 use crate::player::Player;
 use crate::share;
 use crate::theme;
-use crate::{audio, tags};
+use crate::{audio, media, tags};
 use anyhow::{Context, Result, anyhow};
 use eframe::egui::{self, Align, Key, Layout, Ui, ViewportCommand};
 use eframe::glow::{self, HasContext};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, SystemTime};
-use std::{env, fs, thread};
+use std::{env, fs};
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::core::{PCWSTR, w};
 
 mod clips;
 mod files;
+mod jobs;
 mod settings;
 mod timeline;
 mod window;
@@ -86,18 +86,6 @@ struct Open {
     tracks: Vec<Track>,
 }
 
-enum Output {
-    File(PathBuf),
-    Link(String),
-}
-
-#[derive(Default)]
-struct Job {
-    stage: &'static str,
-    progress: f32,
-    done: Option<Result<Output, String>>,
-}
-
 struct App {
     config: Config,
     draft: Config, // settings being edited
@@ -116,6 +104,10 @@ struct App {
     devices: Vec<audio::Device>,
     clips: Vec<Clip>,
     renaming: Option<files::Rename>,
+    /// Clips selected with Ctrl or Shift.
+    marked: HashSet<PathBuf>,
+    /// Where a selection with Shift starts.
+    anchor: Option<PathBuf>,
     /// Messages from calls to Windows on other threads.
     said: (mpsc::Sender<String>, mpsc::Receiver<String>),
     player: Option<Player>,
@@ -128,7 +120,7 @@ struct App {
     texture_id: Option<egui::TextureId>,
     open: Option<Open>,
     drag: Option<Drag>,
-    job: Option<(Arc<Mutex<Job>>, Arc<AtomicBool>, thread::JoinHandle<()>)>,
+    job: Option<jobs::Job>,
     status: Option<isize>,
     checked: f64,
     message: String,
@@ -165,6 +157,8 @@ impl App {
             devices: Vec::new(),
             clips: Vec::new(),
             renaming: None,
+            marked: HashSet::new(),
+            anchor: None,
             said: mpsc::channel(),
             player,
             track_states: window::load_track_states(),
@@ -203,6 +197,7 @@ impl App {
             })
             .collect();
         self.clips.sort_by_key(|c| std::cmp::Reverse(c.modified));
+        self.marked.retain(|p| self.clips.iter().any(|c| c.path == *p));
     }
 
     fn load(&mut self, path: PathBuf) {
@@ -240,21 +235,10 @@ impl App {
         o.frame = 1.0 / p.number("container-fps").filter(|f| *f > 0.0).unwrap_or(60.0);
         let list: serde_json::Value = p.get("track-list").and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         let audio = list.as_array().into_iter().flatten().filter(|t| t["type"] == "audio");
-        o.tracks = audio
-            .enumerate()
-            .map(|(i, t)| {
-                let name = t["metadata"]["handler_name"].as_str().filter(|n| *n != "SoundHandler").or(t["title"].as_str());
-                Track { name: name.map_or(format!("Track {}", i + 1), Into::into), gain: 1.0, on: i == 0, hidden: false }
-            })
-            .collect();
-        // In our clips the first track is the sum of the others. Elsewhere it usually is too, but that is a guess, so it stays.
-        if o.tracks.len() > 1 && o.tracks[0].name == "Mix" {
-            o.tracks.iter_mut().for_each(|t| t.on = !t.on);
-            o.tracks[0].hidden = true;
-        }
-        for track in o.tracks.iter_mut().filter(|t| !t.hidden) {
-            if let Some(&on) = self.track_states.get(&track.name) { track.on = on; }
-        }
+        let named = |(i, t): (usize, &serde_json::Value)| media::track_name(i, t["metadata"]["handler_name"].as_str(), t["title"].as_str());
+        let names: Vec<String> = audio.enumerate().map(named).collect();
+        let (mix, on) = (media::starts_with_mix(&names), media::heard(&names, &self.track_states));
+        o.tracks = names.into_iter().zip(on).enumerate().map(|(i, (name, on))| Track { name, gain: 1.0, on, hidden: mix && i == 0 }).collect();
         let (width, height) = (p.number("width").unwrap_or(16.0), p.number("height").unwrap_or(9.0));
         o.aspect = (width / height) as f32;
         let bytes = fs::metadata(&o.path).map_or(0, |m| m.len()) as f64;
@@ -343,46 +327,6 @@ impl App {
         }
     }
 
-    /// Cuts and mixes the clip in the background, into a file next to it or onto Fireshare.
-    fn export(&mut self, ctx: &egui::Context, share: bool) {
-        let Some(o) = self.open.as_ref().filter(|o| o.ready) else { return };
-        let token = if share { share::token::load() } else { Ok(String::new()) };
-        let token = match token {
-            Ok(t) => t,
-            Err(e) => return self.message = format!("{e:#}"),
-        };
-        let edit = Edit { start: o.start, end: o.end, gains: o.tracks.iter().map(|t| if t.on { t.gain } else { 0.0 }).collect() };
-        let title = o.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let named = |n| o.path.with_file_name(if n == 1 { format!("{title} cut.mp4") } else { format!("{title} cut {n}.mp4") });
-        let out = if share {
-            env::temp_dir().join(format!("rewind-share-{}.mp4", std::process::id()))
-        } else {
-            (1..).map(named).find(|p| !p.exists()).unwrap()
-        };
-        let (input, base, ctx) = (o.path.clone(), self.config.fireshare.clone(), ctx.clone());
-        let (job, cancel) = (Arc::new(Mutex::new(Job::default())), Arc::new(AtomicBool::new(false)));
-        let (shared, stop) = (job.clone(), cancel.clone());
-        self.message.clear();
-        let worker = thread::spawn(move || {
-            let report = |stage, progress| {
-                let mut job = job.lock().unwrap();
-                (job.stage, job.progress) = (stage, progress);
-                ctx.request_repaint();
-            };
-            let done = export::run(&beside("ffmpeg.exe"), &export::ENCODERS, &input, &out, &edit, &cancel, |p| report("Exporting", p)).and_then(|()| {
-                if !share {
-                    return Ok(Output::File(out));
-                }
-                let link = share::upload(&base, &token, &out, &tags::plain(&title), &cancel, |p| report("Uploading", p));
-                let _ = fs::remove_file(&out);
-                link.map(Output::Link)
-            });
-            job.lock().unwrap().done = Some(done.map_err(|e| format!("{e:#}")));
-            ctx.request_repaint();
-        });
-        self.job = Some((shared, stop, worker));
-    }
-
     fn keys(&mut self, ctx: &egui::Context) {
         if ctx.egui_wants_keyboard_input() || self.in_settings {
             return;
@@ -390,6 +334,8 @@ impl App {
         let pressed = |k| ctx.input(|i| i.key_pressed(k));
         if pressed(Key::F) || pressed(Key::F11) || (self.full && pressed(Key::Escape)) {
             self.set_full(ctx, !self.full);
+        } else if pressed(Key::Escape) && !egui::Popup::is_any_open(ctx) {
+            self.marked.clear();
         }
         // Space also presses the focused button, so leave it to that one.
         if pressed(Key::Space) && ctx.memory(|m| m.focused().is_none()) {
@@ -439,6 +385,7 @@ impl eframe::App for App {
             p.update();
         }
         self.on_loaded(&ctx);
+        self.finish_job(&ctx);
         if let Ok(message) = self.said.1.try_recv() {
             self.message = message;
             self.scan();
@@ -450,9 +397,7 @@ impl eframe::App for App {
                 self.checked = time;
                 self.status = background::send(background::STATUS);
                 // A replay saved while the window is open shows up by itself.
-                if self.job.is_none() {
-                    self.scan();
-                }
+                self.scan();
             }
             ctx.request_repaint_after(Duration::from_secs(1));
         }
@@ -480,11 +425,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _: Option<&glow::Context>) {
-        // Wait, so ffmpeg is stopped and its unfinished file removed.
-        if let Some((_, cancel, worker)) = self.job.take() {
-            cancel.store(true, Relaxed);
-            let _ = worker.join();
-        }
+        self.stop_job();
         self.player = None; // while the OpenGL context still exists
     }
 }

@@ -1,15 +1,21 @@
-//! Uploads a finished clip to Fireshare and returns its link.
+//! Uploads clips to Fireshare and returns their links.
 
+use crate::export::{self, Edit};
+use crate::{media, tags};
 use anyhow::{Context, Result, bail};
-use std::fs::File;
+use std::collections::BTreeMap;
+use std::fs::{self, File};
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use ureq::{Agent, SendBody};
 use xxhash_rust::xxh3::xxh3_128;
+
+/// Said when it is too late to cancel, because the clip is online then.
+const TOO_LATE: &str = "Cancelled, but this clip had already been uploaded";
 
 /// Counts bytes as they are sent, and stops the upload when cancelled.
 struct Counted<'a, R, F> {
@@ -22,7 +28,7 @@ struct Counted<'a, R, F> {
 
 impl<R: Read, F: FnMut(f32)> Read for Counted<'_, R, F> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        if self.cancel.load(Relaxed) {
+        if self.sent < self.total && self.cancel.load(Relaxed) {
             return Err(io::Error::other("Cancelled"));
         }
         let n = self.from.read(buffer)?;
@@ -32,17 +38,84 @@ impl<R: Read, F: FnMut(f32)> Read for Counted<'_, R, F> {
     }
 }
 
-pub fn upload(base: &str, token: &str, file: &Path, title: &str, cancel: &AtomicBool, progress: impl FnMut(f32)) -> Result<String> {
+/// What sharing several clips needs.
+pub struct Batch<'a> {
+    pub base: &'a str,
+    pub token: &'a str,
+    pub ffmpeg: &'a Path,
+    pub encoders: &'a [&'a [&'a str]],
+    /// Which tracks were last turned on or off, by name. A muted one stays out of every clip.
+    pub tracks: &'a BTreeMap<String, bool>,
+    /// Where each clip is written for the time of its upload.
+    pub out: &'a Path,
+}
+
+#[derive(Default)]
+pub struct Shared {
+    pub links: Vec<(PathBuf, String)>,
+    /// Why the other clips have none.
+    pub problems: Vec<String>,
+}
+
+impl Batch<'_> {
+    /// Shares clips one after another. Without an [`Edit`] a clip is shared whole. One that fails does not stop the others.
+    pub fn share(&self, clips: Vec<(PathBuf, Option<Edit>)>, cancel: &AtomicBool, report: &dyn Fn(String, f32)) -> Shared {
+        let (total, mut shared) = (clips.len(), Shared::default());
+        for (n, (path, edit)) in clips.into_iter().enumerate() {
+            let step = |stage: &str, p| report(if total > 1 { format!("{}/{total} {stage}", n + 1) } else { stage.into() }, p);
+            step("exporting", 0.0);
+            // Asked before the slow part. A wrong token or a server that is down would fail every clip.
+            if let Err(e) = find(&agent(), self.base, self.token, &"0".repeat(32)) {
+                shared.problems.push(format!("{e:#}"));
+                break;
+            }
+            let title = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            match self.one(&path, edit, &tags::plain(&title), cancel, &step) {
+                Ok(link) => shared.links.push((path, link)),
+                Err(e) if cancel.load(Relaxed) && e.to_string() != TOO_LATE => {}
+                Err(e) if total > 1 => shared.problems.push(format!("{}: {e:#}", tags::Name::read(&title).heading())),
+                Err(e) => shared.problems.push(format!("{e:#}")),
+            }
+            if cancel.load(Relaxed) && shared.links.len() < total {
+                // First, unless this clip has more to say about it.
+                let late = shared.problems.pop_if(|p| p.ends_with(TOO_LATE));
+                shared.problems.insert(0, late.unwrap_or_else(|| "Cancelled".into()));
+                break;
+            }
+        }
+        shared
+    }
+
+    fn one(&self, path: &Path, edit: Option<Edit>, title: &str, cancel: &AtomicBool, step: &dyn Fn(&str, f32)) -> Result<String> {
+        let edit = match edit {
+            Some(edit) => edit,
+            None => {
+                let (end, names) = media::probe(self.ffmpeg, path)?;
+                Edit { start: 0.0, end, gains: media::heard(&names, self.tracks).into_iter().map(|on| on as u8 as f32).collect() }
+            }
+        };
+        export::run(self.ffmpeg, self.encoders, path, self.out, &edit, cancel, |p| step("exporting", p))?;
+        let link = upload(self.base, self.token, self.out, title, cancel, |p| step("uploading", p));
+        let _ = fs::remove_file(self.out);
+        link
+    }
+}
+
+fn agent() -> Agent {
     let tls = TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build();
     // Redirects stay off, so the token only ever goes to the configured server.
-    let agent: Agent = Agent::config_builder()
+    Agent::config_builder()
         .tls_config(tls)
         .http_status_as_error(false)
         .max_redirects(0)
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_recv_response(Some(Duration::from_secs(60)))
         .build()
-        .into();
+        .into()
+}
+
+pub fn upload(base: &str, token: &str, file: &Path, title: &str, cancel: &AtomicBool, progress: impl FnMut(f32)) -> Result<String> {
+    let agent = agent();
     let id = video_id(file)?;
     if let Some(link) = find(&agent, base, token, &id)? {
         return Ok(link);
@@ -80,6 +153,9 @@ pub fn upload(base: &str, token: &str, file: &Path, title: &str, cancel: &Atomic
         }
         sleep(wait);
         wait = (wait * 2).min(Duration::from_secs(2));
+    }
+    if cancel.load(Relaxed) {
+        bail!(TOO_LATE);
     }
     bail!("Uploaded, but Fireshare has not listed the clip yet")
 }

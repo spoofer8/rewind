@@ -21,6 +21,9 @@ pub(super) enum Act {
     Copy,
     Show,
     Delete,
+    /// Shares every selected clip.
+    Share,
+    Deselect,
 }
 
 /// A clip's name while it is typed in the list.
@@ -31,11 +34,21 @@ pub(super) struct Rename {
     pub fresh: bool,
 }
 
-/// The menu of one row, and what was picked in it.
-pub(super) fn menu(row: &Response, badge: Option<&Badge>, tags: &[Tag]) -> Option<Act> {
+/// The menu of one row, and what was picked in it. `selected` counts the clips if this is one of them.
+pub(super) fn menu(row: &Response, badge: Option<&Badge>, tags: &[Tag], selected: usize) -> Option<Act> {
     let mut act = None;
     row.context_menu(|ui| {
         ui.set_min_width(150.0);
+        // Only what works on all of them, so nothing here looks like it does more or less than it says.
+        if selected > 1 {
+            if ui.button(format!("share {}", super::jobs::count(selected))).on_hover_text("upload to Fireshare and copy the links").clicked() {
+                act = Some(Act::Share);
+            }
+            if ui.button("clear selection").clicked() {
+                act = Some(Act::Deselect);
+            }
+            return;
+        }
         if ui.button("rename").clicked() {
             act = Some(Act::Rename);
         }
@@ -78,14 +91,16 @@ fn stem(path: &Path) -> String {
 impl App {
     pub(super) fn act(&mut self, ctx: &egui::Context, path: PathBuf, act: Act) {
         let open = self.open.as_ref().is_some_and(|o| o.path == path);
-        if open && self.job.is_some() && !matches!(act, Act::Copy | Act::Show) {
-            return self.message = "Wait for the export to finish first".into();
+        if matches!(act, Act::Rename | Act::Delete) && self.busy(&path) {
+            return;
         }
         match act {
             Act::Rename => self.renaming = Some(Rename { text: tags::split(&stem(&path)).0, path, fresh: true }),
             Act::Tag(badge) => drop(self.rename(&path, &tags::join(&tags::split(&stem(&path)).0, badge.as_ref()))),
             Act::Copy => self.message = copy(&path).map_or_else(|e| format!("Could not copy the clip: {e}"), |()| "Clip copied, ready to paste".into()),
             Act::Show => self.in_shell(ctx, move || show(&path).map_or_else(|e| format!("Could not open Explorer: {e}"), |()| String::new())),
+            Act::Share => self.share_marked(ctx),
+            Act::Deselect => self.marked.clear(),
             Act::Delete => {
                 if open {
                     // Lets go of the file, and moves to the next clip like a mail program does.
@@ -127,12 +142,18 @@ impl App {
         if to == from {
             return true;
         }
+        if self.busy(from) {
+            return false;
+        }
         if let Err(problem) = move_file(from, &to) {
             self.message = problem;
             return false;
         }
         self.message.clear();
         self.thumbs.moved(from, &to);
+        if self.marked.remove(from) {
+            self.marked.insert(to.clone());
+        }
         match &mut self.open {
             Some(o) if o.path == from && o.ready => {
                 o.title = tags::Name::read(name).heading();

@@ -123,12 +123,17 @@ pub fn chip(ui: &Ui, at: egui::Pos2, value: &str, [r, g, b]: [u8; 3], width: f32
 
 /// A hairline box with its title, and a note on the right, set into the top edge.
 pub fn pane(ui: &Ui, rect: Rect, title: &str, note: &str) {
+    let note = ui.painter().text(rect.right_top() - vec2(14.0, 0.0), Align2::RIGHT_CENTER, note, text(12.0), INK2);
+    pane_around(ui, rect, title, note.width());
+}
+
+/// The same box with a gap this wide in place of the note.
+pub fn pane_around(ui: &Ui, rect: Rect, title: &str, gap: f32) {
     let p = ui.painter();
     let mut right = rect.right();
-    if !note.is_empty() {
-        let note = p.text(rect.right_top() - vec2(14.0, 0.0), Align2::RIGHT_CENTER, note, text(12.0), INK2);
-        p.hline(note.right() + 6.0..=right, rect.top(), LINE);
-        right = note.left() - 6.0;
+    if gap > 0.0 {
+        p.hline(right - 8.0..=right, rect.top(), LINE);
+        right -= 20.0 + gap;
     }
     let left = rect.left() + 14.0;
     let end = line(ui, pos2(left, rect.top()), title, ACCENT, right - left - 20.0);

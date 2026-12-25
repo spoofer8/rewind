@@ -53,7 +53,7 @@ Saved recordings contain a full mix plus separate **Game**, **Voice chat**, **Mi
 
 Rewind captures the entire selected screen, including visible windows and notifications. The rolling buffer stays in memory until you save it. Clips are saved to `Videos\Rewind` by default; settings and logs are under `%APPDATA%\rewind`.
 
-**Sharing is off by default.** To enable it, add your own HTTPS [Fireshare](https://github.com/ShaneIsrael/fireshare) server and upload token, then choose **Share** on a clip.
+**Sharing is off by default.** To enable it, add your own HTTPS [Fireshare](https://github.com/ShaneIsrael/fireshare) server and upload token, then choose **Share** on a clip. To share several, select them in the list with Ctrl or Shift.
 
 ## Build from source
 
