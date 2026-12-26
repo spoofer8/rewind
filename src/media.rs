@@ -11,17 +11,22 @@ pub const POINTS: usize = 100;
 const RATE: usize = 8000;
 pub const THUMB: [usize; 2] = [192, 108];
 
-/// "Replay 2026-12-21 23-09-30 cut" becomes ("21 Dec 2026, 23:09", "Replay cut").
-pub fn describe(name: &str) -> Option<(String, String)> {
+/// "2026-12-21" becomes "21 Dec 2026".
+pub fn day_text(day: &str) -> Option<String> {
     const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let month = MONTHS.get(day.get(5..7)?.parse::<usize>().ok()?.checked_sub(1)?)?;
+    Some(format!("{} {month} {}", day.get(8..10)?.trim_start_matches('0'), day.get(..4)?))
+}
+
+/// "Replay 2026-12-21 23-09-30 cut" becomes ("2026-12-21", "23:09", "Replay cut").
+pub fn describe(name: &str) -> Option<(String, String, String)> {
     const SHAPE: &[u8] = b"0000-00-00 00-00-00";
     let dated = |s: &str| s.bytes().zip(SHAPE).all(|(c, f)| if *f == b'0' { c.is_ascii_digit() } else { c == *f });
     let at = (0..name.len()).find(|&i| name.get(i..i + SHAPE.len()).is_some_and(dated))?;
     let d = &name[at..at + SHAPE.len()];
-    let month = MONTHS.get(d[5..7].parse::<usize>().ok()?.checked_sub(1)?)?;
-    let day = d[8..10].trim_start_matches('0');
+    day_text(d)?;
     let rest = [name[..at].trim(), name[at + SHAPE.len()..].trim()].join(" ");
-    Some((format!("{day} {month} {}, {}:{}", &d[..4], &d[11..13], &d[14..16]), rest.trim().to_owned()))
+    Some((d[..10].to_owned(), format!("{}:{}", &d[11..13], &d[14..16]), rest.trim().to_owned()))
 }
 
 /// The name of an audio track, from its place and what the file says about it.
@@ -123,17 +128,21 @@ pub fn waveforms(ffmpeg: &Path, input: &Path, tracks: usize, mut each: impl FnMu
 
 #[cfg(test)]
 mod tests {
-    use super::{describe, heard, read_report};
+    use super::{day_text, describe, heard, read_report};
 
     #[test]
     fn names_become_dates() {
-        let is = |name, when: &str, rest: &str| assert_eq!(describe(name), Some((when.into(), rest.into())));
+        let is = |name, when: &str, rest: &str| {
+            let (day, time, kind) = describe(name).unwrap();
+            assert_eq!((format!("{}, {time}", day_text(&day).unwrap()), &*kind), (when.to_owned(), rest));
+        };
         is("Replay 2026-12-21 23-09-30", "21 Dec 2026, 23:09", "Replay");
         is("Recording 2026-01-05 07-00-01 cut 2", "5 Jan 2026, 07:00", "Recording cut 2");
         is("2026-01-05 07-00-01", "5 Jan 2026, 07:00", "");
         for odd in ["", "ace é clutch", "Replay 2026-13-01 10-00-00", "Replay 2026-12-21"] {
             assert_eq!(describe(odd), None, "{odd}");
         }
+        assert_eq!((day_text("0000-00-00"), day_text("é")), (None, None));
     }
 
     #[test]

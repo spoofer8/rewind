@@ -10,6 +10,7 @@ use anyhow::{Context, Result, anyhow};
 use eframe::egui::{self, Align, Key, Layout, Ui, ViewportCommand};
 use eframe::glow::{self, HasContext};
 use std::collections::HashSet;
+use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, SystemTime};
@@ -18,6 +19,7 @@ use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::core::{PCWSTR, w};
 
 mod clips;
+mod days;
 mod files;
 mod jobs;
 mod settings;
@@ -58,6 +60,9 @@ fn beside(name: &str) -> PathBuf {
 struct Clip {
     path: PathBuf,
     name: tags::Name,
+    /// The day it is listed under and its place there, like "2026-12-24" and "21:00".
+    day: String,
+    time: String,
     size: u64,
     modified: SystemTime,
 }
@@ -103,6 +108,7 @@ struct App {
     monitors: Vec<(String, String)>,
     devices: Vec<audio::Device>,
     clips: Vec<Clip>,
+    closed: days::Closed,
     renaming: Option<files::Rename>,
     /// Clips selected with Ctrl or Shift.
     marked: HashSet<PathBuf>,
@@ -161,7 +167,8 @@ impl App {
             anchor: None,
             said: mpsc::channel(),
             player,
-            track_states: window::load_track_states(),
+            track_states: window::load_states("track-states.json"),
+            closed: window::load_states(days::FILE),
             gl,
             texture,
             framebuffer,
@@ -188,15 +195,22 @@ impl App {
             .filter_map(|f| {
                 let (path, info) = (f.path(), f.metadata().ok()?);
                 let kind = path.extension()?.to_str()?.to_lowercase();
-                (info.is_file() && matches!(&*kind, "mp4" | "mkv" | "mov" | "webm" | "m4v") && !path.to_str()?.ends_with(".part.mp4")).then(|| Clip {
-                    name: tags::Name::read(&path.file_stem().unwrap_or_default().to_string_lossy()),
-                    size: info.len(),
-                    modified: info.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-                    path,
+                (info.is_file() && matches!(&*kind, "mp4" | "mkv" | "mov" | "webm" | "m4v") && !path.to_str()?.ends_with(".part.mp4")).then(|| {
+                    let name = tags::Name::read(&path.file_stem().unwrap_or_default().to_string_lossy());
+                    // A clip with another name goes by when its file was made.
+                    let (day, time) = name.day.clone().map_or_else(|| days::local(info.last_write_time()), |day| (day, name.title.clone()));
+                    Clip {
+                        day,
+                        time,
+                        name,
+                        size: info.len(),
+                        modified: info.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                        path,
+                    }
                 })
             })
             .collect();
-        self.clips.sort_by_key(|c| std::cmp::Reverse(c.modified));
+        days::sort(&mut self.clips);
         self.marked.retain(|p| self.clips.iter().any(|c| c.path == *p));
     }
 
@@ -319,11 +333,10 @@ impl App {
         self.seek((self.position() + by).max(0.0), true);
     }
 
-    fn step(&mut self, by: isize) {
-        let at = self.open.as_ref().and_then(|o| self.clips.iter().position(|c| c.path == o.path));
-        let next = at.map_or(0, |i| i.saturating_add_signed(by));
-        if let Some(c) = self.clips.get(next).filter(|_| Some(next) != at) {
-            self.load(c.path.clone());
+    fn step(&mut self, below: bool) {
+        let open = self.open.as_ref().map(|o| &*o.path);
+        if let Some(path) = days::neighbour(&self.clips, &self.closed, open, below) {
+            self.load(path);
         }
     }
 
@@ -354,10 +367,10 @@ impl App {
             self.end_here();
         }
         if pressed(Key::ArrowDown) {
-            self.step(1);
+            self.step(true);
         }
         if pressed(Key::ArrowUp) {
-            self.step(-1);
+            self.step(false);
         }
     }
 }

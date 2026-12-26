@@ -1,7 +1,7 @@
 //! The clips page: the list, the player with its controls, and fullscreen.
 
 use super::timeline::{GAP, RULER};
-use super::{App, files, size_text, time_text};
+use super::{App, days, files, size_text, time_text};
 use crate::media::{self, THUMB};
 use crate::tags;
 use crate::theme::{self, ACCENT, INK, INK2, INK3, button, text};
@@ -43,10 +43,35 @@ impl App {
         theme::pane_around(ui, area, "clips", bar.min_rect().width());
         let mut ui = ui.new_child(UiBuilder::new().max_rect(area.shrink2(vec2(1.0, 10.0))));
         ui.spacing_mut().item_spacing.y = 0.0;
-        let (mut picked, mut act, mut named) = (None, None, None);
-        egui::ScrollArea::vertical().auto_shrink(false).show_rows(&mut ui, ROW, self.clips.len(), |ui, rows| {
-            for c in &self.clips[rows] {
+        let (mut picked, mut act, mut named, mut toggled) = (None, None, None, None);
+        let list = days::rows(&self.clips, &self.closed);
+        egui::ScrollArea::vertical().auto_shrink(false).show_rows(&mut ui, ROW, list.len(), |ui, rows| {
+            for row in &list[rows] {
                 let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
+                let c = match *row {
+                    days::Row::Clip(at) => {
+                        let c = &self.clips[at];
+                        let line = days::outline(ui, rect, c, self.clips.get(at + 1).is_none_or(|next| next.day != c.day));
+                        if line.hovered() {
+                            self.hint = "click the line to close this day";
+                        }
+                        if line.clicked() {
+                            toggled = Some(c.day.clone());
+                        }
+                        c
+                    }
+                    days::Row::Day(first, count) => {
+                        let clips = &self.clips[first..first + count];
+                        let day = &clips[0].day;
+                        let selected = clips.iter().filter(|c| self.marked.contains(&c.path)).count();
+                        let holds_open = self.open.as_ref().is_some_and(|o| clips.iter().any(|c| c.path == o.path));
+                        if days::header(ui, rect, clips, self.closed.contains_key(day), selected, holds_open) {
+                            toggled = Some(day.clone());
+                        }
+                        continue;
+                    }
+                };
+                let rect = rect.with_min_x(rect.left() + days::OUTLINE);
                 // By file, so an open menu stays with its clip when a new one moves the rows.
                 let id = ui.scope_id().with(&c.path);
                 if let Some(edit) = self.renaming.as_mut().filter(|e| e.path == c.path) {
@@ -107,6 +132,9 @@ impl App {
             Some(Key::Escape) => self.renaming = None,
             Some(key) => self.finish_rename(key == Key::Enter),
             None => {}
+        }
+        if let Some(day) = toggled {
+            self.toggle_day(day);
         }
         if let Some((path, act)) = act {
             self.act(ui.ctx(), path, act);

@@ -116,7 +116,9 @@ pub fn plain(name: &str) -> String {
 
 /// A clip's file name as the window shows it.
 pub struct Name {
-    /// The date, or the name if it has none.
+    /// The day it is from, like "2026-12-24", if it says so.
+    pub day: Option<String>,
+    /// The time of day, or the name if it has no date.
     pub title: String,
     /// What is around the date, like "Replay cut".
     pub kind: String,
@@ -126,18 +128,22 @@ pub struct Name {
 impl Name {
     pub fn read(name: &str) -> Self {
         let (name, badge) = split(name);
-        let (title, kind) = crate::media::describe(&name).unwrap_or((name, String::new()));
-        Self { title, kind, badge }
+        match crate::media::describe(&name) {
+            Some((day, title, kind)) => Self { day: Some(day), title, kind, badge },
+            None => Self { day: None, title: name, kind: String::new(), badge },
+        }
     }
 
     /// Everything in one line. A label comes first, so the window can colour it.
     pub fn heading(&self) -> String {
         let label = self.badge.as_ref().map_or("", |b| &b.label);
+        let day = self.day.as_deref().and_then(crate::media::day_text);
+        let title = day.map_or_else(|| self.title.clone(), |day| format!("{day}, {}", self.title));
         match (label, &*self.kind) {
-            ("", "") => self.title.clone(),
-            ("", kind) => format!("{kind}, {}", self.title),
-            (label, "") => format!("{label} {}", self.title),
-            (label, kind) => format!("{label} {}, {}", kind.to_lowercase(), self.title),
+            ("", "") => title,
+            ("", kind) => format!("{kind}, {title}"),
+            (label, "") => format!("{label} {title}"),
+            (label, kind) => format!("{label} {}, {title}", kind.to_lowercase()),
         }
     }
 }
@@ -214,7 +220,7 @@ mod tests {
         let first = c.tags.remove(0);
         let name = Name::read(&format!("{} cut", names[0]));
         assert_eq!(name.badge, Some(first.badge()));
-        assert_eq!((&*name.title, &*name.kind), ("23 Dec 2026, 22:01", "Replay cut"));
+        assert_eq!((name.day.as_deref(), &*name.title, &*name.kind), (Some("2026-12-23"), "22:01", "Replay cut"));
         assert_eq!(name.heading(), "Audio replay cut, 23 Dec 2026, 22:01");
         c.tags[0].key = "alt + f10".into();
         assert!(c.shortcut_problem().is_some());

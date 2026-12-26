@@ -1,6 +1,6 @@
 //! What the right-click menu of a clip does.
 
-use super::App;
+use super::{App, days};
 use crate::tags::{self, Badge, Tag};
 use crate::theme::{DANGER, INK3};
 use anyhow::Result;
@@ -104,8 +104,9 @@ impl App {
             Act::Delete => {
                 if open {
                     // Lets go of the file, and moves to the next clip like a mail program does.
-                    let at = self.clips.iter().position(|c| c.path == path).unwrap_or(0);
-                    let next = self.clips.get(at + 1).or_else(|| self.clips.get(at.checked_sub(1)?)).map(|c| c.path.clone());
+                    let near = |below| days::neighbour(&self.clips, &self.closed, Some(&path), below);
+                    let any = || self.clips.iter().find(|c| c.path != path).map(|c| c.path.clone());
+                    let next = near(true).or_else(|| near(false)).or_else(any);
                     match next {
                         Some(next) => self.load(next),
                         None => {
@@ -150,6 +151,7 @@ impl App {
             return false;
         }
         self.message.clear();
+        let new = to.clone();
         self.thumbs.moved(from, &to);
         if self.marked.remove(from) {
             self.marked.insert(to.clone());
@@ -163,6 +165,10 @@ impl App {
             _ => {}
         }
         self.scan();
+        // Without its date a clip can move to another day. It should not vanish into a closed one.
+        if let Some(day) = self.clips.iter().find(|c| c.path == new).map(|c| c.day.clone()).filter(|d| self.closed.contains_key(d)) {
+            self.toggle_day(day);
+        }
         true
     }
 

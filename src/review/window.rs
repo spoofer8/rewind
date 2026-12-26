@@ -179,15 +179,14 @@ pub(super) fn player(cc: &eframe::CreationContext<'_>) -> anyhow::Result<crate::
     Ok(player)
 }
 
-pub(super) fn load_track_states() -> std::collections::BTreeMap<String, bool> {
-    std::fs::read(crate::config::dir().join("track-states.json")).ok()
+/// What the window remembers besides the settings.
+pub(super) fn load_states(file: &str) -> std::collections::BTreeMap<String, bool> {
+    std::fs::read(crate::config::dir().join(file)).ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
 }
 
-impl App {
-    pub(super) fn save_track_states(&self) -> anyhow::Result<()> {
-        let dir = crate::config::dir();
-        std::fs::create_dir_all(&dir)?;
-        Ok(crate::config::replace(&dir.join("track-states.json"), &serde_json::to_vec(&self.track_states)?)?)
-    }
+pub(super) fn save_states(file: &str, states: &std::collections::BTreeMap<String, bool>) -> anyhow::Result<()> {
+    let dir = crate::config::dir();
+    std::fs::create_dir_all(&dir)?;
+    Ok(crate::config::replace(&dir.join(file), &serde_json::to_vec(states)?)?)
 }

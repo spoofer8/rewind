@@ -75,7 +75,8 @@ impl App {
     /// A click on a clip in the list.
     pub(super) fn pick(&mut self, path: PathBuf, keys: Modifiers) {
         if keys.ctrl || keys.shift {
-            let clips: Vec<&Path> = self.clips.iter().map(|c| &*c.path).collect();
+            // Only what can be seen, so a range never picks clips of a closed day.
+            let clips: Vec<&Path> = self.clips.iter().filter(|c| !self.closed.contains_key(&c.day)).map(|c| &*c.path).collect();
             let open = self.open.as_ref().map(|o| &*o.path);
             select(&mut self.marked, &clips, open, self.anchor.as_deref(), &path, keys);
             if !keys.shift {

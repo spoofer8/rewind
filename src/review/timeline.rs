@@ -76,7 +76,7 @@ impl App {
             theme::line(ui, lane_at(0).left_center(), "no sound in this clip", INK2, SIDE);
             shown = 1;
         }
-        if mute_changed && let Err(error) = self.save_track_states() {
+        if mute_changed && let Err(error) = super::window::save_states("track-states.json", &self.track_states) {
             self.message = format!("Could not save track mute settings: {error}");
         }
         if changed || mute_changed {
