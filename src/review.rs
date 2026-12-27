@@ -7,7 +7,7 @@ use crate::share;
 use crate::theme;
 use crate::{audio, media, tags};
 use anyhow::{Context, Result, anyhow};
-use eframe::egui::{self, Align, Key, Layout, Ui, ViewportCommand};
+use eframe::egui::{self, Align, Key, Layout, Rect, Ui, ViewportCommand};
 use eframe::glow::{self, HasContext};
 use std::collections::HashSet;
 use std::os::windows::fs::MetadataExt;
@@ -81,6 +81,10 @@ struct Open {
     /// Picture size, frame rate and bitrate.
     facts: String,
     aspect: f32,
+    /// Pixels in each line of the picture.
+    width: f32,
+    /// The part of the picture being shown, smaller when zoomed in.
+    view: Rect,
     /// Loudness of each audio track, filled in while the file is read.
     waves: Arc<Mutex<Vec<Vec<f32>>>>,
     ready: bool,
@@ -228,6 +232,8 @@ impl App {
             title,
             facts: String::new(),
             aspect: 16.0 / 9.0,
+            width: 0.0,
+            view: clips::ALL,
             waves: Arc::default(),
             ready: false,
             length: 0.0,
@@ -255,6 +261,7 @@ impl App {
         o.tracks = names.into_iter().zip(on).enumerate().map(|(i, (name, on))| Track { name, gain: 1.0, on, hidden: mix && i == 0 }).collect();
         let (width, height) = (p.number("width").unwrap_or(16.0), p.number("height").unwrap_or(9.0));
         o.aspect = (width / height) as f32;
+        o.width = width as f32;
         let bytes = fs::metadata(&o.path).map_or(0, |m| m.len()) as f64;
         o.facts = format!("{width} x {height}   {:.0} fps   {:.0} Mbps", 1.0 / o.frame, bytes * 8.0 / 1e6 / length);
         timeline::read_waves(ctx, o);

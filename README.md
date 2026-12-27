@@ -43,7 +43,7 @@ A Windows replay buffer, screen recorder, and clip editor written in Rust.
 | <kbd>F</kbd> or <kbd>F11</kbd> | Toggle fullscreen in the viewer |
 | <kbd>I</kbd> / <kbd>O</kbd> | Set the start / end of the selection |
 
-Drag the ruler to scrub. Drag across a waveform to select a range, drag its edges to adjust it, or right-click the timeline to clear it. Closing the viewer leaves the tray recorder running.
+Drag the ruler to scrub. Drag across a waveform to select a range, drag its edges to adjust it, or right-click the timeline to clear it. Scroll over the picture to zoom in, drag to move around, and right-click to see all of it again. Closing the viewer leaves the tray recorder running.
 
 In **Settings**, you can choose a monitor and clip folder, set the replay length, frame rate and bitrate, record new shortcuts, or change the window’s translucency. The defaults are **60 seconds · 60 FPS · 60 Mbps**. Start with Windows is enabled by default. Changing capture settings clears the current replay.
 

@@ -6,7 +6,7 @@ use crate::media::{self, THUMB};
 use crate::tags;
 use crate::theme::{self, ACCENT, INK, INK2, INK3, button, text};
 use eframe::egui::epaint::RectShape;
-use eframe::egui::{self, Align, Align2, Color32, Id, Key, Layout, Rect, Role, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2};
+use eframe::egui::{self, Align, Align2, Color32, Id, Key, Layout, Rect, Role, Sense, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2};
 use eframe::glow::{self, HasContext};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -15,7 +15,16 @@ use std::thread;
 use std::time::Duration;
 
 const ROW: f32 = 20.0;
-const ALL: Rect = Rect { min: pos2(0.0, 0.0), max: pos2(1.0, 1.0) };
+pub(super) const ALL: Rect = Rect { min: pos2(0.0, 0.0), max: pos2(1.0, 1.0) };
+const MAX_ZOOM: f32 = 8.0;
+
+/// The part of the picture to show after zooming in by `factor` around `at` and dragging it by `by`.
+/// Everything is a share of the picture, and `at` and `by` are shares of the part shown now.
+fn look(view: Rect, factor: f32, at: Vec2, by: Vec2) -> Rect {
+    let size = (view.width() / factor).clamp(1.0 / MAX_ZOOM, 1.0);
+    let min = view.min + at * (view.width() - size) - by * size;
+    Rect::from_min_size(min.clamp(pos2(0.0, 0.0), pos2(1.0 - size, 1.0 - size)), Vec2::splat(size))
+}
 
 /// The name of a clip as a text field in its row. Returns the key that ended it, or Tab if it just lost the focus.
 fn name_field(ui: &mut Ui, rect: Rect, id: Id, edit: &mut files::Rename) -> Option<Key> {
@@ -177,11 +186,25 @@ impl App {
     }
 
     fn video(&mut self, ui: &mut Ui, frame: &mut eframe::Frame, space: Rect) {
-        let (Some(p), Some(o)) = (&self.player, &self.open) else { return };
+        let (Some(p), Some(o)) = (&self.player, &mut self.open) else { return };
         // The picture's own shape, so there are no black bars.
         let width = space.width().min(space.height() * o.aspect);
         let rect = Rect::from_center_size(space.center(), vec2(width, width / o.aspect));
-        let scale = ui.ctx().pixels_per_point();
+        let mut r = ui.interact(rect, ui.scope_id().with("video"), if o.view == ALL { Sense::click() } else { Sense::click_and_drag() });
+        r.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Play or pause"));
+        let (mut factor, mut at) = (1.0, Vec2::ZERO);
+        if let Some(pointer) = r.hover_pos() {
+            factor = ui.input(|i| i.zoom_delta() * (i.smooth_scroll_delta().y / 150.0).exp());
+            at = (pointer - rect.min) / rect.size();
+            self.hint = if o.view == ALL { "scroll to zoom in" } else { "drag to move the picture, right-click to see all of it" };
+        }
+        o.view = if r.secondary_clicked() { ALL } else { look(o.view, factor, at, r.drag_delta() / rect.size()) };
+        if o.view != ALL {
+            r = r.on_hover_and_drag_cursor(egui::CursorIcon::Move);
+        }
+        // Zoomed in, the picture is drawn larger to show more detail, up to all the pixels the clip has.
+        let screen = ui.ctx().pixels_per_point();
+        let scale = (screen / o.view.width()).min(o.width / rect.width()).max(screen);
         let (w, h) = ((rect.width() * scale) as i32, (rect.height() * scale) as i32);
         if w <= 0 || h <= 0 {
             return;
@@ -206,9 +229,7 @@ impl App {
             }
         }
         let id = *self.texture_id.get_or_insert_with(|| frame.register_native_glow_texture(self.texture));
-        ui.painter().add(RectShape::filled(rect, 0.0, Color32::WHITE).with_texture(id, ALL));
-        let r = ui.interact(rect, ui.scope_id().with("video"), Sense::click());
-        r.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Play or pause"));
+        ui.painter().add(RectShape::filled(rect, 0.0, Color32::WHITE).with_texture(id, o.view));
         if r.clicked() {
             self.toggle_play();
         }
@@ -371,5 +392,26 @@ impl Thumbs {
         made.insert(path.to_owned(), None);
         let _ = self.asked.send(path.to_owned());
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zooms_around_the_pointer_and_stays_inside_the_picture() {
+        let at = vec2(0.25, 0.75);
+        let shown = |view: Rect| view.min + at * view.size();
+        let near = look(ALL, 2.0, at, Vec2::ZERO);
+        assert_eq!(near.size(), Vec2::splat(0.5));
+        assert!(shown(near).distance(shown(ALL)) < 1e-6);
+        assert_eq!(look(near, 100.0, at, Vec2::ZERO).width(), 1.0 / MAX_ZOOM);
+        // Zooming out anywhere ends at exactly the whole picture, which is how `video` knows it isn't zoomed.
+        assert_eq!(look(near, 0.3, vec2(1.0, 0.0), Vec2::ZERO), ALL);
+        // Dragging right shows what is further left, and stops at the edge.
+        assert!(look(near, 1.0, at, vec2(0.1, 0.0)).left() < near.left());
+        assert_eq!(look(near, 1.0, at, vec2(9.0, -9.0)).min, pos2(0.0, 0.5));
+        assert_eq!(look(ALL, 1.0, at, vec2(0.5, 0.5)), ALL);
     }
 }
